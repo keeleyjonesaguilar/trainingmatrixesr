@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { api } from '../api';
 import LiveSearchInput from './LiveSearchInput.jsx';
 import { matchesSearch } from '../lib/search.js';
-import { downloadCsv } from '../lib/csv';
+import { downloadCsv, reportFileName } from '../lib/csv';
 import { downloadReportPdf } from '../lib/reportPdf';
 
 function formatDate(dateStr) {
@@ -98,13 +98,13 @@ export default function FollowUpsReport({ clientId = '', clientName = '' }) {
 
   const exportCsv = () => {
     const out = fileRows().map((r) => Object.fromEntries(v.columns.map((c) => [c.label, r[c.key]])));
-    downloadCsv(`${v.report.toLowerCase().replace(/\s+/g, '-')}.csv`, out);
+    downloadCsv(`${reportFileName(clientName, v.report)}.csv`, out);
     api.logReportDownload(v.report, `${out.length} row(s)`).catch(() => {});
   };
   const exportPdf = async () => {
     setPdfBusy(true);
     try {
-      await downloadReportPdf({ report_name: v.report, title, sub_lines: [filterLine], columns: v.columns, rows: fileRows() });
+      await downloadReportPdf({ report_name: v.report, title, file_name: reportFileName(clientName, v.report), sub_lines: [filterLine], columns: v.columns, rows: fileRows() });
     } catch (e) {
       setError(e.message);
     } finally {

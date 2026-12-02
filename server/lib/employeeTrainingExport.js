@@ -74,7 +74,7 @@ async function exportData(employeeId) {
 
 function fileBase(data) {
   const safe = (s) => String(s || '').replace(/[\\/:*?"<>|]+/g, ' ').replace(/\s+/g, ' ').trim();
-  return `${safe(data.name)} - Training Record${data.company ? ` - ${safe(data.company)}` : ''} - ${new Date().toISOString().slice(0, 10)}`;
+  return `${safe(data.name)} - Training Record${data.company ? ` - ${safe(data.company)}` : ''} - ${require('./dates').easternToday()}`; // eslint-disable-line global-require
 }
 
 function toCsv(data) {

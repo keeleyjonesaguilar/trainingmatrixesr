@@ -6,7 +6,7 @@ import PhoneFilters from '../components/PhoneFilters.jsx';
 import { useIsAdmin } from '../authContext.jsx';
 import { formatCell, cellFor, STATUS_OPTIONS, buildComplianceReportRows, emptyFilterHint } from '../lib/matrixCell.js';
 import MatrixCellContent from '../components/MatrixCellContent.jsx';
-import { downloadCsv } from '../lib/csv.js';
+import { downloadCsv, reportFileName } from '../lib/csv.js';
 import { downloadReportPdf, compliancePdfRows, COMPLIANCE_PDF_COLUMNS } from '../lib/reportPdf.js';
 import TrainingFilterDropdown from '../components/TrainingFilterDropdown.jsx';
 import TrainingsByClassReport from '../components/TrainingsByClassReport.jsx';
@@ -188,6 +188,7 @@ function ClientEmployeesSection({ clientId, clientName }) {
       await downloadReportPdf({
         report_name: `${clientName} Training Report`,
         title: `${clientName} - Employee Training Report`,
+        file_name: reportFileName(clientName, 'Employee Training Report', status),
         sub_lines: [filters],
         group_by: 'group',
         columns: COMPLIANCE_PDF_COLUMNS,
@@ -239,7 +240,7 @@ function ClientEmployeesSection({ clientId, clientName }) {
             disabled={data.employees.length === 0}
             onClick={() => {
               downloadCsv(
-                `${clientName}-training-report${status ? `_${status.toLowerCase().replace(/\s+/g, '-')}` : ''}.csv`,
+                `${reportFileName(clientName, 'Employee Training Report', status)}.csv`,
                 buildComplianceReportRows(data.employees, data.masterTrainings, { status, includeClient: false })
               );
               api.logReportDownload(`${clientName} Training Report`, status ? `Status: ${status}` : undefined).catch(() => {});

@@ -6,6 +6,7 @@ import EmployeeCompliancePanel from '../components/EmployeeCompliancePanel.jsx';
 import LoadingState from '../components/LoadingState.jsx';
 import MergeWithProfileModal from '../components/MergeWithProfileModal.jsx';
 import ScanInbox from '../components/ScanInbox.jsx';
+import { trainerReviewsHref } from '../components/TrainerReviewsReport.jsx';
 import { easternToday, formatEasternDate } from '../lib/dates.js';
 import { displayFirstLast, nameParts } from '../lib/names.js';
 
@@ -153,7 +154,7 @@ function EmployeeProfileEditor({ employee, isAdmin, teaches, onSaved, onCancel }
 
 // A trainer's aggregate feedback rating, pulled from session_feedback across every session
 // they've taught (Keeley's request) - not just their most recent session.
-function TrainerRatingSummary({ summary }) {
+function TrainerRatingSummary({ summary, employeeId }) {
   if (!summary || !summary.response_count) {
     return (
       <div className="card">
@@ -180,6 +181,11 @@ function TrainerRatingSummary({ summary }) {
           <div className="stat-label">Responses</div>
           <div className="value">{summary.response_count}</div>
         </div>
+      </div>
+      {/* Every review, for the office's files (Keeley's request, 2026-12-02). */}
+      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 12 }}>
+        <a className="btn btn-secondary" href={trainerReviewsHref('pdf', { trainerId: employeeId })} download>Download all reviews (PDF)</a>
+        <a className="btn btn-secondary" href={trainerReviewsHref('csv', { trainerId: employeeId })} download>CSV</a>
       </div>
     </div>
   );
@@ -749,7 +755,7 @@ export default function EmployeeDetail() {
           summary cards sit side by side up top, and the 9-column Completed Trainings table gets
           the full page width below instead of being squeezed into two-thirds of it. */}
       <div className="profile-row">
-        {teaches && <TrainerRatingSummary summary={trainerFeedbackSummary} />}
+        {teaches && <TrainerRatingSummary summary={trainerFeedbackSummary} employeeId={employee.employee_id} />}
         <div className="card">
           <h2>Recent Completions</h2>
           <div className="activity-feed">

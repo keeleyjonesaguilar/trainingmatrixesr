@@ -11,7 +11,7 @@ import PhoneFilters from '../components/PhoneFilters.jsx';
 import MatrixCellContent from '../components/MatrixCellContent.jsx';
 import { formatCell, cellFor, STATUS_OPTIONS, buildComplianceReportRows, emptyFilterHint } from '../lib/matrixCell.js';
 import { nameKey, nameParts } from '../lib/names.js';
-import { downloadCsv } from '../lib/csv.js';
+import { downloadCsv, reportFileName } from '../lib/csv.js';
 import { downloadReportPdf, compliancePdfRows, COMPLIANCE_PDF_COLUMNS } from '../lib/reportPdf.js';
 import { useSortableRows } from '../lib/useSortableRows';
 
@@ -233,6 +233,7 @@ export default function Matrix() {
       await downloadReportPdf({
         report_name: 'Employee Training Matrix',
         title: clientName ? `${clientName} - Employee Training Report` : 'Employee Training Report',
+        file_name: reportFileName(clientName, 'Employee Training Report', status),
         sub_lines: [filters],
         group_by: 'group',
         columns: COMPLIANCE_PDF_COLUMNS,
@@ -262,7 +263,7 @@ export default function Matrix() {
               disabled={!data || data.employees.length === 0}
               onClick={() => {
                 downloadCsv(
-                  `training-matrix${status ? `_${status.toLowerCase().replace(/\s+/g, '-')}` : ''}.csv`,
+                  `${reportFileName(clients.find((c) => c.client_id === clientId)?.client_name, 'Employee Training Report', status)}.csv`,
                   buildComplianceReportRows(data.employees, data.masterTrainings, { status })
                 );
                 api.logReportDownload('Employee Training Matrix', status ? `Status: ${status}` : undefined).catch(() => {});

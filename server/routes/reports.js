@@ -8,8 +8,9 @@
 const express = require('express');
 const { dbAll } = require('../db');
 const { logActivity } = require('../lib/activityLog');
+const { parseTimestamp, easternToday } = require('../lib/dates');
 const {
-  GREEN, NAVY, RED, startReport, drawTiles, drawSectionHeading, drawTable, finishReport, sendAs, safeFilePart,
+  GREEN, GOLD_INK, NAVY, RED, usDate, startReport, drawTiles, drawSectionHeading, drawTable, finishReport, sendAs, safeFilePart,
 } = require('../lib/reportPdf');
 const monthly = require('../lib/monthlyClientReport');
 
@@ -137,7 +138,7 @@ router.get('/follow-ups', async (req, res) => {
 // CSV (already filtered on screen), and this lays them out in the ESR report style. With
 // group_by set, rows are listed under one heading per value of that field (e.g. per employee).
 router.post('/table.pdf', async (req, res) => {
-  const { report_name, title, sub_lines, columns, rows, group_by } = req.body || {};
+  const { report_name, title, sub_lines, columns, rows, group_by, file_name } = req.body || {};
   if (!title || !Array.isArray(columns) || !columns.length || !Array.isArray(rows)) {
     return res.status(400).json({ error: 'title, columns and rows are required' });
   }
@@ -154,7 +155,8 @@ router.post('/table.pdf', async (req, res) => {
     tiles.push(['Expired', statuses.filter((s) => s === 'Expired').length, RED]);
   }
 
-  sendAs(res, `${safeFilePart(title)} - ${new Date().toISOString().slice(0, 10)}.pdf`, 'application/pdf');
+  // The page sends the same name it gives the CSV (lib/csv.js reportFileName) so both match.
+  sendAs(res, `${safeFilePart(file_name) || `${safeFilePart(title)} - ${easternToday()}`}.pdf`, 'application/pdf');
   const ctx = startReport(res, {
     label: 'Training Report', title, subLines: Array.isArray(sub_lines) ? sub_lines.map(String) : [], landscape: columns.length > 6,
   });
@@ -191,6 +193,103 @@ router.get('/monthly-client.:format(csv|pdf)', async (req, res) => {
   sendAs(res, `${monthly.fileBase(data)}.${req.params.format}`, req.params.format === 'csv' ? 'text/csv; charset=utf-8' : 'application/pdf');
   if (req.params.format === 'csv') res.send(monthly.toCsv(data));
   else monthly.writePdf(data, res);
+});
+
+// Trainer Reviews (Keeley's request, 2026-12-02: "export all reviews for each trainer") - every
+// trainee rating and comment, grouped by trainer, from the Reports card or a trainer's profile.
+// Query: trainer_id (blank = every trainer), from/to (class date), comments_only=1.
+// JSON for the card's table; .csv / .pdf for the downloads.
+const { trainerReviews, summarizeTrainerReviews } = require('../lib/sessionFeedback');
+
+// submitted_at is stored as zoneless UTC text - show the Eastern calendar date it was left on.
+function submittedOn(v) {
+  const d = parseTimestamp(v);
+  return Number.isNaN(d.getTime()) ? '' : usDate(easternToday(d));
+}
+
+function reviewFilters(q) {
+  return { trainerId: q.trainer_id || '', from: q.from || '', to: q.to || '', commentsOnly: q.comments_only === '1' };
+}
+
+function reviewPeriod({ from, to }) {
+  if (!from && !to) return 'All dates';
+  return `Class dates: ${from ? usDate(from) : 'any'} to ${to ? usDate(to) : 'any'}`;
+}
+
+const stars = (v) => (v === null || v === undefined ? '' : `${Number(v).toFixed(v % 1 ? 1 : 0)} / 5`);
+const avgText = (v) => (v === null ? '—' : v.toFixed(2));
+
+router.get('/trainer-reviews', async (req, res) => {
+  res.json({ rows: await trainerReviews(reviewFilters(req.query)) });
+});
+
+router.get('/trainer-reviews.:format(csv|pdf)', async (req, res) => {
+  const filters = reviewFilters(req.query);
+  const rows = await trainerReviews(filters);
+  const groups = summarizeTrainerReviews(rows);
+  const oneTrainer = filters.trainerId ? (groups[0]?.trainer_name || 'Trainer') : '';
+  const title = oneTrainer ? `${oneTrainer} - Trainer Reviews` : 'Trainer Reviews';
+  const period = reviewPeriod(filters);
+  logActivity({
+    actor: req.user, action: 'report_downloaded', entityType: 'report', entityLabel: title,
+    details: `${req.params.format.toUpperCase()} · ${rows.length} review(s) · ${period}${filters.commentsOnly ? ' · comments only' : ''}`, req,
+  });
+  const fileBase = `${safeFilePart(title)} - ${easternToday()}`;
+
+  if (req.params.format === 'csv') {
+    const escape = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+    const header = ['Trainer', 'Class Date', 'Client', 'Training', 'Trainer Rating', 'Training Rating', 'Comment', 'Comment (original language)', 'Submitted'];
+    const lines = rows.map((r) => [
+      r.trainer_name, usDate(r.session_date), r.client_name, r.training_type_label,
+      r.trainer_rating ?? '', r.effectiveness_rating ?? '', r.comment, r.comment_original && r.comment_original !== r.comment ? r.comment_original : '',
+      submittedOn(r.submitted_at),
+    ].map(escape).join(','));
+    sendAs(res, `${fileBase}.csv`, 'text/csv; charset=utf-8');
+    // BOM so Excel opens accented names correctly.
+    return res.send(`﻿${[header.map(escape).join(','), ...lines].join('\r\n')}`);
+  }
+
+  sendAs(res, `${fileBase}.pdf`, 'application/pdf');
+  const ctx = startReport(res, {
+    label: 'Trainer Reviews',
+    title,
+    landscape: true,
+    subLines: [
+      period + (filters.commentsOnly ? '  ·  Reviews with comments only' : ''),
+      'Trainee feedback is anonymous. Ratings are out of 5: Trainer = how the trainee rated the trainer, Training = how effective they found the training.',
+    ],
+  });
+  const allRatings = rows.map((r) => r.trainer_rating).filter((v) => v !== null);
+  drawTiles(ctx, [
+    ...(oneTrainer ? [] : [['Trainers', groups.length, NAVY]]),
+    ['Reviews', rows.length, NAVY],
+    ['Avg trainer rating', allRatings.length ? (allRatings.reduce((a, b) => a + b, 0) / allRatings.length).toFixed(2) : '—', GREEN],
+    ['Comments', rows.filter((r) => r.comment).length, GOLD_INK],
+  ]);
+  const columns = [
+    { key: 'date', label: 'Class Date', weight: 0.85 },
+    { key: 'training', label: 'Training', weight: 2.1 },
+    { key: 'client', label: 'Client', weight: 1.5 },
+    { key: 'rating', label: 'Trainer', weight: 0.6, bold: true },
+    { key: 'effectiveness', label: 'Training', weight: 0.6 },
+    { key: 'comment', label: 'Comment', weight: 4 },
+  ];
+  if (!groups.length) drawTable(ctx, columns, [], { emptyText: 'No reviews match these filters.' });
+  for (const g of groups) {
+    if (!oneTrainer) {
+      drawSectionHeading(ctx, g.trainer_name,
+        `${g.count} review(s) over ${g.classes} class(es)  ·  Avg trainer rating ${avgText(g.avg_rating)}  ·  Avg training rating ${avgText(g.avg_effectiveness)}  ·  ${g.comment_count} comment(s)`);
+    }
+    drawTable(ctx, columns, g.rows.map((r) => ({
+      date: usDate(r.session_date),
+      training: r.training_type_label || '',
+      client: r.client_name || '',
+      rating: stars(r.trainer_rating),
+      effectiveness: stars(r.effectiveness_rating),
+      comment: r.comment || '',
+    })));
+  }
+  finishReport(ctx, title);
 });
 
 module.exports = router;

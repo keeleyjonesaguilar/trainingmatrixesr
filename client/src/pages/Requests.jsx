@@ -6,7 +6,7 @@ import { useSearchParams } from 'react-router-dom';
 import { api } from '../api';
 import { useIsSuperAdmin } from '../authContext.jsx';
 import LoadingState from '../components/LoadingState.jsx';
-import { downloadCsv } from '../lib/csv';
+import { downloadCsv, reportFileName } from '../lib/csv';
 import { formatEasternDate, formatEasternDateTime } from '../lib/dates';
 
 const CATEGORIES = { change: 'Change to something', new_feature: 'Something new', problem: "Something's not working", other: 'Other' };
@@ -173,7 +173,7 @@ export default function Requests() {
     }
   };
 
-  const exportCsv = () => downloadCsv(`Requests ${new Date().toISOString().slice(0, 10)}.csv`, visible.map((r) => ({
+  const exportCsv = () => downloadCsv(`${reportFileName('Requests')}.csv`, visible.map((r) => ({
     Request: r.title,
     Details: r.details || '',
     Type: CATEGORIES[r.category] || r.category,

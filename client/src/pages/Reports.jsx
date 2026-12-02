@@ -5,8 +5,9 @@ import LiveSearchInput from '../components/LiveSearchInput.jsx';
 import PhoneFilters from '../components/PhoneFilters.jsx';
 import TrainingsByClassReport from '../components/TrainingsByClassReport.jsx';
 import FollowUpsReport from '../components/FollowUpsReport.jsx';
+import TrainerReviewsReport from '../components/TrainerReviewsReport.jsx';
 import { matchesSearch } from '../lib/search.js';
-import { downloadCsv } from '../lib/csv';
+import { downloadCsv, reportFileName } from '../lib/csv';
 import { downloadReportPdf } from '../lib/reportPdf';
 
 // A narrower list than matrixCell.js's full STATUS_OPTIONS - this report only ever shows rows
@@ -108,6 +109,7 @@ export default function Reports() {
       await downloadReportPdf({
         report_name: 'Completed Trainings',
         title: clientName ? `${clientName} - Completed Trainings` : 'Completed Trainings',
+        file_name: reportFileName(clientName, 'Completed Trainings', status),
         sub_lines: [filters],
         columns: [
           { key: 'employee', label: 'Employee', weight: 1.55, bold: true },
@@ -162,7 +164,7 @@ export default function Reports() {
               className="secondary"
               onClick={() => {
                 downloadCsv(
-                  `completed-trainings${status ? `_${status.toLowerCase().replace(/\s+/g, '-')}` : ''}.csv`,
+                  `${reportFileName(clients.find((c) => c.client_id === clientId)?.client_name, 'Completed Trainings', status)}.csv`,
                   sortedRows
                 );
                 api.logReportDownload('Completed Trainings', `${sortedRows.length} row(s)${status ? ` · Status: ${status}` : ''}`).catch(() => {});
@@ -179,6 +181,7 @@ export default function Reports() {
       {/* Both follow the Client filter below (blank = all clients). */}
       <FollowUpsReport clientId={clientId} clientName={clients.find((c) => c.client_id === clientId)?.client_name || ''} />
       <TrainingsByClassReport clientId={clientId} clientName={clients.find((c) => c.client_id === clientId)?.client_name || ''} />
+      <TrainerReviewsReport />
 
       <PhoneFilters active={[clientId, trainingId, status].filter(Boolean).length}>
       <div className="filter-bar">

@@ -191,6 +191,87 @@ async function trainerFeedbackByClass(employeeId) {
   };
 }
 
+// Every review of every trainer, one row per (trainer, response) - the Trainer Reviews export
+// (Keeley's request, 2026-12-02: "a way to export all reviews for each trainer"). Per-trainer
+// ratings since 2026-10-01, plus old whole-session feedback credited to everyone who taught that
+// class (lead, a multi-day course's day trainer, or co-trainer), the same rule as the profile.
+// Optional filters: trainerId (an employee_id), from/to (class date, YYYY-MM-DD), commentsOnly.
+// Anonymous - trainee names never appear. Newest class first, grouped by trainer on the page.
+async function trainerReviews({ trainerId = '', from = '', to = '', commentsOnly = false } = {}) {
+  const isDate = (v) => /^\d{4}-\d{2}-\d{2}$/.test(v || '');
+  const dateClauses = [];
+  const dateParams = [];
+  if (isDate(from)) { dateClauses.push('ts.session_date >= ?'); dateParams.push(from); }
+  if (isDate(to)) { dateClauses.push('ts.session_date <= ?'); dateParams.push(to); }
+  const dateWhere = dateClauses.length ? ` AND ${dateClauses.join(' AND ')}` : '';
+  const select = `sf.effectiveness_rating, sf.submitted_at, ts.session_id, ts.session_date, ts.training_type_label, c.client_name`;
+
+  const perTrainer = await dbAll(
+    `SELECT sft.id AS review_id, sft.trainer_employee_id AS trainer_id, COALESCE(e.full_name, sft.trainer_name) AS trainer_name,
+            sft.rating AS trainer_rating, sft.comment, sft.comment_original, ${select}
+     FROM session_feedback_trainers sft
+     JOIN session_feedback sf ON sf.feedback_id = sft.feedback_id
+     JOIN training_sessions ts ON ts.session_id = sf.session_id
+     JOIN clients c ON c.client_id = ts.client_id
+     LEFT JOIN employees e ON e.employee_id = sft.trainer_employee_id
+     WHERE 1 = 1${trainerId ? ' AND sft.trainer_employee_id = ?' : ''}${dateWhere}`,
+    [...(trainerId ? [trainerId] : []), ...dateParams]
+  );
+  const oldWholeSession = await dbAll(
+    `WITH taught AS (
+       SELECT session_id, trainer_employee_id AS trainer_id FROM training_sessions WHERE trainer_employee_id IS NOT NULL
+       UNION SELECT session_id, assigned_trainer_employee_id FROM session_days WHERE assigned_trainer_employee_id IS NOT NULL
+       UNION SELECT session_id, signed_trainer_employee_id FROM session_days WHERE signed_trainer_employee_id IS NOT NULL
+       UNION SELECT session_id, trainer_employee_id FROM session_co_trainers WHERE trainer_employee_id IS NOT NULL
+     )
+     SELECT sf.feedback_id || ':' || t.trainer_id AS review_id, t.trainer_id, e.full_name AS trainer_name,
+            sf.trainer_rating, sf.trainer_comment AS comment, sf.trainer_comment_original AS comment_original, ${select}
+     FROM session_feedback sf
+     JOIN taught t ON t.session_id = sf.session_id
+     JOIN employees e ON e.employee_id = t.trainer_id
+     JOIN training_sessions ts ON ts.session_id = sf.session_id
+     JOIN clients c ON c.client_id = ts.client_id
+     WHERE ${NO_TRAINER_ROWS}${trainerId ? ' AND t.trainer_id = ?' : ''}${dateWhere}`,
+    [...(trainerId ? [trainerId] : []), ...dateParams]
+  );
+
+  const num = (v) => (v === null || v === undefined || v === '' ? null : Number(v));
+  return [...perTrainer, ...oldWholeSession]
+    .map((r) => ({
+      ...r,
+      trainer_key: r.trainer_id || `name:${String(r.trainer_name || '').trim().toLowerCase()}`,
+      trainer_name: String(r.trainer_name || '').trim() || 'Unknown trainer',
+      trainer_rating: num(r.trainer_rating),
+      effectiveness_rating: num(r.effectiveness_rating),
+      comment: (r.comment || '').trim(),
+      // The trainee's own words when the comment was translated to English (2026-10-20).
+      comment_original: (r.comment_original || '').trim(),
+    }))
+    .filter((r) => !commentsOnly || r.comment)
+    .sort((a, b) => a.trainer_name.localeCompare(b.trainer_name)
+      || String(b.session_date).localeCompare(String(a.session_date))
+      || String(b.submitted_at).localeCompare(String(a.submitted_at)));
+}
+
+// Per-trainer totals for the export's headings: responses, average stars, average training
+// rating, and how many left a comment. Keeps the rows' order (trainer name A-Z).
+function summarizeTrainerReviews(rows) {
+  const groups = new Map();
+  for (const r of rows) {
+    if (!groups.has(r.trainer_key)) groups.set(r.trainer_key, { trainer_key: r.trainer_key, trainer_id: r.trainer_id, trainer_name: r.trainer_name, rows: [] });
+    groups.get(r.trainer_key).rows.push(r);
+  }
+  const avgOf = (list) => (list.length ? list.reduce((a, b) => a + b, 0) / list.length : null);
+  return [...groups.values()].map((g) => ({
+    ...g,
+    count: g.rows.length,
+    avg_rating: avgOf(g.rows.map((r) => r.trainer_rating).filter((v) => v !== null)),
+    avg_effectiveness: avgOf(g.rows.map((r) => r.effectiveness_rating).filter((v) => v !== null)),
+    comment_count: g.rows.filter((r) => r.comment).length,
+    classes: new Set(g.rows.map((r) => r.session_id)).size,
+  }));
+}
+
 // Feedback left on a multi-day course before trainers were rated separately counted for every
 // trainer on it. Keeley's call (2026-10-05): credit each of those responses to whoever taught the
 // day it was submitted (Eastern date; after the last scheduled day, the last day's trainer), so
@@ -234,4 +315,5 @@ async function creditOldMultiDayFeedback({ dryRun = false } = {}) {
 
 module.exports = {
   TAUGHT_SESSIONS_SQL, sessionFeedbackSummary, trainerRatingSummary, trainerFeedbackComments, trainerFeedbackByClass, creditOldMultiDayFeedback,
+  trainerReviews, summarizeTrainerReviews,
 };
