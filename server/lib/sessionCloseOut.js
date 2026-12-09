@@ -8,6 +8,7 @@ const fs = require('fs');
 const { dbGet, dbAll, dbRun } = require('../db');
 const { generateRosterPdf } = require('./pdfGen');
 const { generateAhaRoster } = require('./ahaRoster');
+const { generateFitRecords } = require('./fitTest');
 const { buildRosterFilename, stripTrainingIdPrefix } = require('./certificateFilename');
 const { listCertificateFiles, certificateZipName, certificateZipBuffer } = require('./certificateZip');
 const { buildSessionCompleteEmail } = require('./sessionCompleteEmail');
@@ -70,13 +71,15 @@ function sessionEditUrl(editToken) {
 }
 
 // Rebuilds the sign-in roster (listing every training the session covered) and, for First
-// Aid/CPR/AED, the AHA roster, saving their paths on the session. Each is best-effort so one
-// failing never blocks the other; a failed one comes back null.
+// Aid/CPR/AED, the AHA roster - and for Respiratory Fit Testing, everyone's Respirator Fit Test
+// Record (lib/fitTest.js) - saving their paths on the session. Each is best-effort so one failing
+// never blocks the others; a failed one comes back null.
 async function regenerateRosters(sessionRow, attendees, additionalTrainings) {
   // Multi-day: every day's trainer and sign-off prints on the roster (lib/sessionDays.js).
   const session = await withDayTrainers(sessionRow);
   let rosterPath = null;
   let ahaRosterPath = null;
+  let fitRecordsPath = null;
   try {
     const rosterSession = {
       ...session,
@@ -117,15 +120,23 @@ async function regenerateRosters(sessionRow, attendees, additionalTrainings) {
       console.error(`AHA roster generation failed for session ${session.session_id}:`, err);
     }
   }
-  return { rosterPath, ahaRosterPath };
+  try {
+    fitRecordsPath = await generateFitRecords(session, attendees);
+  } catch (err) {
+    // eslint-disable-next-line no-console
+    console.error(`Fit test records failed for session ${session.session_id}:`, err);
+  }
+  return { rosterPath, ahaRosterPath, fitRecordsPath };
 }
 
 // Emails the completed forms - a certificate ZIP per training, the sign-in roster, and the AHA
-// roster when there is one - to the trainer (sign-off and profile address) and every app user.
+// roster or fit test records when there are - to the trainer (sign-off and profile address) and every app user.
 // One email per address so recipients never see each other's; each send has its own catch so one
 // bad address (or email not being configured - see ./email.js) never blocks the rest. Only the
 // trainer's copy carries the edit link. `isUpdate` marks the resend after a post-close edit.
-async function sendCompletedFormsEmail({ session: sessionRow, additionalTrainings, attendees, rosterPath, ahaRosterPath, trainerProfileEmail, isUpdate = false }) {
+async function sendCompletedFormsEmail({
+  session: sessionRow, additionalTrainings, attendees, rosterPath, ahaRosterPath, fitRecordsPath = null, trainerProfileEmail, isUpdate = false,
+}) {
   const session = await withDayTrainers(sessionRow);
   const formAttachments = [];
   for (const training of [null, ...additionalTrainings]) {
@@ -161,6 +172,7 @@ async function sendCompletedFormsEmail({ session: sessionRow, additionalTraining
   };
   attachFile(rosterPath, buildRosterFilename(session, 'pdf'), { kind: 'PDF', label: 'Sign-In Roster', detail: 'Signed attendance roster for the session' });
   attachFile(ahaRosterPath, buildRosterFilename(session, 'pdf').replace('.pdf', '_AHA-Roster.pdf'), { kind: 'PDF', label: 'AHA Course Roster', detail: 'Completed AHA Heartsaver Course Roster' });
+  attachFile(fitRecordsPath, buildRosterFilename(session, 'pdf').replace('.pdf', '_Fit-Test-Records.pdf'), { kind: 'PDF', label: 'Respirator Fit Test Records', detail: 'One Respirator Fit Test Record page per person' });
   if (!formAttachments.length) return;
 
   const normalize = (e) => (e ? e.trim().toLowerCase() : null);

@@ -71,6 +71,13 @@ async function certifyAfterClose(session, attendeeId, incompleteReason) {
     );
     return false;
   }
+  // Respiratory Fit Testing: no certificate until their fit test is recorded as a Pass.
+  const { fitTestBlock, markFitNotPassed } = require('./fitTest'); // eslint-disable-line global-require
+  const fitBlock = fitTestBlock(session, attendee);
+  if (fitBlock) {
+    await markFitNotPassed(session, attendee, fitBlock);
+    return false;
+  }
   let certPath = null;
   try {
     // A toolbox talk has no certificate - the record below still logs their attendance.

@@ -15,6 +15,9 @@ import AttendeeDocumentsUpload from '../components/AttendeeDocumentsUpload.jsx';
 import PublicSignupPanel from '../components/PublicSignupPanel.jsx';
 import ClassPowerpoints from '../components/ClassPowerpoints.jsx';
 import ClassNeeds from '../components/ClassNeeds.jsx';
+import FitTestFields, {
+  FIT_TEST_TRAINING_ID, fitFieldsFromSaved, fitFieldsPayload, fitFieldsProblem, fitSavedFromSession,
+} from '../components/FitTestFields.jsx';
 import { EmailEmployeesModal, EmailCompanyModal } from '../components/EmailCertificatesModal.jsx';
 
 const FEEDBACK_LABEL_FIELDS = [
@@ -193,6 +196,7 @@ function RecordStatusBadge({ status }) {
     failed: 'Needs attention',
     pending: 'Processing…',
     incomplete_attendance: 'Incomplete (missed a day)',
+    fit_test_not_passed: 'No record (fit test not passed)',
   };
   const classes = {
     linked: 'badge-current',
@@ -200,8 +204,104 @@ function RecordStatusBadge({ status }) {
     failed: 'badge-expired',
     pending: 'badge-pendingreview',
     incomplete_attendance: 'badge-expired',
+    fit_test_not_passed: 'badge-expired',
   };
   return <span className={`badge ${classes[status] || 'badge-notapplicable'}`}>{labels[status] || status}</span>;
+}
+
+// Each person's fit test result on a closed Respiratory Fit Testing session (2026-12-08), with an
+// Edit for the office - after the trainer's 24-hour edit link runs out, or for a class closed before
+// fit test records existed. Saving re-files everyone's record page, issues the certificate to anyone
+// now marked Pass and takes it away from anyone no longer passing.
+const FIT_RESULT_TEXT = { pass: 'Pass', fail: 'Fail', not_performed: 'Not performed' };
+const FIT_REASON_TEXT = { no_taste: 'no taste', facial_hair: 'facial hair', other: 'other' };
+
+function FitTestResultsCard({ session, isAdmin, onSaved }) {
+  const [editing, setEditing] = useState(false);
+  const [value, setValue] = useState(null);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  const [message, setMessage] = useState('');
+  const people = session.attendees.map((a) => ({ key: a.attendee_id, name: a.trainee_name }));
+  const recorded = Boolean(Number(session.ft_recorded));
+
+  const start = () => {
+    setValue(fitFieldsFromSaved(fitSavedFromSession(session)));
+    setError('');
+    setMessage('');
+    setEditing(true);
+  };
+  const save = async () => {
+    const problem = fitFieldsProblem(value, people);
+    if (problem) return setError(problem);
+    setSaving(true);
+    setError('');
+    try {
+      const result = await api.saveFitTests(session.session_id, fitFieldsPayload(value, people.map((p) => p.key)));
+      setEditing(false);
+      setMessage(`Saved.${result.changes?.length ? ` ${result.changes.join('; ')}.` : ''}`);
+      onSaved();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setSaving(false);
+    }
+    return undefined;
+  };
+
+  const describe = (a) => {
+    if (!a.fit_result) return 'No result';
+    if (a.fit_result === 'not_performed') {
+      const why = a.fit_not_performed_reason === 'other' ? a.fit_not_performed_other || 'other' : FIT_REASON_TEXT[a.fit_not_performed_reason];
+      return `Not performed${why ? ` (${why})` : ''}`;
+    }
+    return [
+      FIT_RESULT_TEXT[a.fit_result],
+      [a.fit_respirator, a.fit_brand_model].filter(Boolean).join(' '),
+      a.fit_size && `size ${a.fit_size}`,
+      a.fit_test_type,
+      a.fit_taste_threshold && `threshold ${a.fit_taste_threshold}`,
+      a.fit_fit_factor && `fit factor ${a.fit_fit_factor}`,
+    ].filter(Boolean).join(' · ');
+  };
+
+  return (
+    <div className="card" style={{ marginTop: 20 }}>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+        <h3 style={{ margin: 0, fontSize: 14 }}>Fit Test Results</h3>
+        {isAdmin && !editing && session.attendees.length > 0 && (
+          <button type="button" className="btn btn-secondary btn-sm" onClick={start}>{recorded ? 'Edit' : 'Enter results'}</button>
+        )}
+      </div>
+      {message && <p className="success-banner" style={{ marginBottom: 0 }}>{message}</p>}
+      {!editing && !recorded && (
+        <p style={{ fontSize: 13, color: 'var(--color-text-muted)', marginBottom: 0 }}>
+          This class was closed before fit test records were added, so no results are on file. Entering them fills out each
+          person&apos;s Respirator Fit Test Record - and anyone not marked Pass loses this class&apos;s certificate and record.
+        </p>
+      )}
+      {!editing && recorded && (
+        <div style={{ marginTop: 8 }}>
+          {session.attendees.map((a) => (
+            <div key={a.attendee_id} style={{ display: 'flex', gap: 10, padding: '6px 0', borderTop: '1px solid var(--color-border)', fontSize: 13 }}>
+              <strong style={{ minWidth: 160 }}>{a.trainee_name}</strong>
+              <span style={{ color: a.fit_result === 'pass' ? 'inherit' : 'var(--status-expired-text, #b3261e)' }}>{describe(a)}</span>
+            </div>
+          ))}
+        </div>
+      )}
+      {editing && (
+        <>
+          <FitTestFields value={value} onChange={setValue} people={people} />
+          {error && <p className="error-banner">{error}</p>}
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button type="button" className="btn btn-accent btn-sm" disabled={saving} onClick={save}>{saving ? 'Saving…' : 'Save Fit Test Results'}</button>
+            <button type="button" className="btn btn-secondary btn-sm" disabled={saving} onClick={() => setEditing(false)}>Cancel</button>
+          </div>
+        </>
+      )}
+    </div>
+  );
 }
 
 // Admin-only edit of the session's own metadata (client/trainer/date/outline/location/
@@ -1509,6 +1609,15 @@ Their certificate and the training record it added to their employee file will b
                     Download AHA Course Roster (PDF)
                   </a>
                 )}
+                {session.ft_records_pdf_path && (
+                  <a
+                    href={`/api/training-sessions/${id}/fit-test-records.pdf`}
+                    className="btn btn-accent btn-sm"
+                    style={{ justifyContent: 'center' }}
+                  >
+                    Download Fit Test Records (PDF)
+                  </a>
+                )}
                 <a
                   href={`/api/training-sessions/${id}/roster.csv`}
                   className="btn btn-secondary btn-sm"
@@ -1770,6 +1879,10 @@ Their certificate and the training record it added to their employee file will b
           </table>
         </div>
       </div>
+
+      {session.status === 'closed' && session.master_training_id === FIT_TEST_TRAINING_ID && !session.multi_training_day && (
+        <FitTestResultsCard session={session} isAdmin={isAdmin} onSaved={load} />
+      )}
 
       {/* A collect-only feature with no way to ever see the results isn't useful, so this
           summarizes what's come in so far - only appears once at least one trainee has

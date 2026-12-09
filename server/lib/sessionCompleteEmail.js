@@ -39,6 +39,10 @@ function attendeeResult(a, isToolbox = false) {
     return { text: 'No certificate', color: '#b3261e', bg: '#fde8e8' };
   }
   if (a.processing_status === 'incomplete_attendance') return { text: 'Incomplete – missed a day', color: '#a15c00', bg: '#fff2df' };
+  if (a.processing_status === 'fit_test_not_passed') {
+    const text = a.fit_result === 'fail' ? 'Fit test – Fail' : a.fit_result === 'not_performed' ? 'Fit test not performed' : 'No fit test result';
+    return { text, color: '#b3261e', bg: '#fde8e8' };
+  }
   if (a.certificate_path) return { text: 'Certified', color: '#146c3a', bg: '#e3f6ea' };
   return { text: 'No certificate', color: '#b3261e', bg: '#fde8e8' };
 }

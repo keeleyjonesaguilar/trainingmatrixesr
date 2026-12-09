@@ -271,4 +271,4 @@ async function generateAhaRoster(session, attendees, outputPath) {
   return filePath;
 }
 
-module.exports = { generateAhaRoster, MAX_ROSTER_ROWS };
+module.exports = { generateAhaRoster, MAX_ROSTER_ROWS, inkOnlyPng, isPngDataUrl };

@@ -323,6 +323,8 @@ export const api = {
   // Multi Training Day: the trainer opens the next training for check-in (PIN only).
   publicNextTraining: (token, payload) => request(`/public/${token}/next-training`, { method: 'POST', body: JSON.stringify(payload) }),
   // The trainer's live roster - who has signed in so far (PIN-gated, names and times only).
+  // Respirator Fit Test Records on a closed Respiratory Fit Testing session (2026-12-08).
+  saveFitTests: (id, payload) => request(`/training-sessions/${id}/fit-tests`, { method: 'PUT', body: JSON.stringify(payload) }),
   publicRoster: (token, pin) => request(`/public/${token}/roster`, { method: 'POST', body: JSON.stringify({ pin }) }),
   // "Find your name" returning-attendee check-in on a multi-day session (Keeley's request,
   // 2026-09-21/22) - no auth, same as the rest of the public sign-in surface.

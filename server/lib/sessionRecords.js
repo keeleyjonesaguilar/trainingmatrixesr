@@ -202,12 +202,16 @@ async function removeAttendee(sessionId, attendeeId) {
   // The attendee row goes first: it (and attendee_certificates, which cascade with it) references
   // the training records, so they can't be deleted while it's still there.
   await dbRun('DELETE FROM session_attendees WHERE attendee_id = ?', [attendeeId]);
+  // Their Respirator Fit Test Record page (lib/fitTest.js), filed on their profile Documents.
+  if (attendee.fit_document_id) await dbRun('DELETE FROM employee_documents WHERE document_id = ?', [attendee.fit_document_id]);
+  // ...and their signed N95 Voluntary Respirator Use Form.
+  if (attendee.fit_voluntary_document_id) await dbRun('DELETE FROM employee_documents WHERE document_id = ?', [attendee.fit_voluntary_document_id]);
   for (const record of records) {
     // eslint-disable-next-line no-await-in-loop
     await dbRun('DELETE FROM employee_training_records WHERE record_id = ?', [record.record_id]);
   }
 
-  const files = new Set([attendee.certificate_path, ...extraCerts.map((c) => c.certificate_path), ...records.map((r) => r.certificate_path)].filter(Boolean));
+  const files = new Set([attendee.certificate_path, attendee.fit_record_path, attendee.fit_voluntary_path, ...extraCerts.map((c) => c.certificate_path), ...records.map((r) => r.certificate_path)].filter(Boolean));
   for (const file of files) fs.unlink(file, () => {});
   return attendee;
 }

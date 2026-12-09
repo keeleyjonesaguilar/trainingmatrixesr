@@ -9,6 +9,7 @@ const { requireAdmin } = require('../middleware/auth');
 const { qrPngBuffer, publicSignInUrl, feedbackQrPngBuffer, publicFeedbackUrl } = require('../lib/qr');
 const { processAttendee, removeAttendee } = require('../lib/sessionRecords');
 const { ensureEditToken, sessionEditUrl, regenerateRosters } = require('../lib/sessionCloseOut');
+const { isFitTestSession, saveFitResults, syncFitOutcome, fitTestBlock } = require('../lib/fitTest');
 const { saveDayTrainers, getSessionDays, clearDaySignoff, getCoTrainers, saveCoTrainers } = require('../lib/sessionDays');
 const { translateToSpanish } = require('../lib/translate');
 const { readNameOnCard, NotSetUpError: CardReaderNotSetUp } = require('../lib/cardNameReader');
@@ -1491,6 +1492,47 @@ router.post('/:id/read-card-name', requireAdmin, async (req, res) => {
 // Rebuild a closed session's roster PDFs from what's on file now (Keeley's request, 2026-09-29:
 // e.g. a trainer's name corrected after close-out). Runs on the server that stores the files -
 // no email, nothing else regenerated.
+// Every person's Respirator Fit Test Record in one PDF (Keeley's request, 2026-12-08) - Respiratory
+// Fit Testing (TRN-084) sessions closed with fit test results; see server/lib/fitTest.js.
+router.get('/:id/fit-test-records.pdf', async (req, res) => {
+  const session = await dbGet(`${SESSION_WITH_CLIENT_SQL} WHERE ts.session_id = ?`, [req.params.id]);
+  if (!session || !session.ft_records_pdf_path) {
+    return res.status(404).json({ error: 'Fit test records not available yet — close the session first' });
+  }
+  logActivity({
+    actor: req.user, action: 'fit_test_records_downloaded', entityType: 'training_session', entityId: req.params.id,
+    entityLabel: `${session.training_type_label} · ${session.client_name}`, req,
+  });
+  res.download(session.ft_records_pdf_path, buildRosterFilename(session, 'pdf').replace('.pdf', '_Fit-Test-Records.pdf'));
+});
+
+// The office sets or corrects fit test results on a closed Respiratory Fit Testing session - after
+// the trainer's 24-hour edit link runs out, or for a class closed before fit test records existed.
+// Same rules as close-out: everyone needs a result, only a Pass gets the certificate and record.
+router.put('/:id/fit-tests', requireAdmin, async (req, res) => {
+  const session = await dbGet(`${SESSION_WITH_CLIENT_SQL} WHERE ts.session_id = ?`, [req.params.id]);
+  if (!session) return res.status(404).json({ error: 'Session not found' });
+  if (!isFitTestSession(session)) return res.status(400).json({ error: 'Fit test results are only for Respiratory Fit Testing sessions.' });
+  if (session.status !== 'closed') return res.status(400).json({ error: 'The trainer enters fit test results when they close out the session.' });
+  const problem = await saveFitResults(session, req.body || {});
+  if (problem) return res.status(400).json({ error: problem });
+
+  const saved = await dbGet(`${SESSION_WITH_CLIENT_SQL} WHERE ts.session_id = ?`, [session.session_id]);
+  const changes = [];
+  for (const a of await dbAll('SELECT attendee_id, trainee_name FROM session_attendees WHERE session_id = ?', [session.session_id])) {
+    const outcome = await syncFitOutcome(saved, a.attendee_id); // eslint-disable-line no-await-in-loop
+    if (outcome) changes.push(`${a.trainee_name} ${outcome === 'certified' ? 'now certified' : 'certificate removed'}`);
+  }
+  const attendees = await dbAll('SELECT * FROM session_attendees WHERE session_id = ? ORDER BY signed_at', [session.session_id]);
+  const additionalTrainings = await dbAll('SELECT * FROM session_additional_trainings WHERE session_id = ? ORDER BY display_order', [session.session_id]);
+  await regenerateRosters(saved, attendees, additionalTrainings);
+  logActivity({
+    actor: req.user, action: 'fit_test_results_saved', entityType: 'training_session', entityId: session.session_id,
+    entityLabel: `${session.training_type_label} · ${session.client_name}`, details: changes.join(', ') || null, req,
+  });
+  res.json({ ok: true, changes });
+});
+
 router.post('/:id/rebuild-rosters', requireAdmin, async (req, res) => {
   const session = await dbGet(`${SESSION_WITH_CLIENT_SQL} WHERE ts.session_id = ?`, [req.params.id]);
   if (!session) return res.status(404).json({ error: 'Session not found' });
@@ -1502,12 +1544,12 @@ router.post('/:id/rebuild-rosters', requireAdmin, async (req, res) => {
   }
   const attendees = await dbAll('SELECT * FROM session_attendees WHERE session_id = ? ORDER BY signed_at', [session.session_id]);
   const additionalTrainings = await dbAll('SELECT * FROM session_additional_trainings WHERE session_id = ? ORDER BY display_order', [session.session_id]);
-  const { rosterPath, ahaRosterPath } = await regenerateRosters(session, attendees, additionalTrainings);
+  const { rosterPath, ahaRosterPath, fitRecordsPath } = await regenerateRosters(session, attendees, additionalTrainings);
   logActivity({
     actor: req.user, action: 'rosters_rebuilt', entityType: 'training_session', entityId: session.session_id,
     entityLabel: `${session.training_type_label} · ${session.client_name}`, req,
   });
-  res.json({ ok: Boolean(rosterPath), aha_roster: Boolean(ahaRosterPath) });
+  res.json({ ok: Boolean(rosterPath), aha_roster: Boolean(ahaRosterPath), fit_test_records: Boolean(fitRecordsPath) });
 });
 
 // The trainer's "Edit close-out details" link (the same one emailed at close-out) - for an admin
@@ -1537,6 +1579,8 @@ router.post('/:sessionId/attendees/:attendeeId/process', requireAdmin, async (re
     req.params.sessionId,
   ]);
   if (!attendee) return res.status(404).json({ error: 'Attendee not found' });
+  const fitBlock = fitTestBlock(session, attendee);
+  if (fitBlock) return res.status(400).json({ error: fitBlock });
   await processAttendee(session, attendee, attendee.certificate_path || null);
   res.json(await dbGet('SELECT * FROM session_attendees WHERE attendee_id = ?', [attendee.attendee_id]));
 });

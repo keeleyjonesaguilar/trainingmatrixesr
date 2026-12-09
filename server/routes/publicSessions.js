@@ -14,6 +14,7 @@ const path = require('path');
 const repo = require('../lib/repo');
 const { notifyAllUsers } = require('../lib/notifications');
 const { ahaColumnsFromBody, ensureEditToken, regenerateRosters, sendCompletedFormsEmail } = require('../lib/sessionCloseOut');
+const { isFitTestSession, saveFitResults, fitTestBlock, markFitNotPassed } = require('../lib/fitTest');
 const {
   getSessionDays, recordDaySignoff, resolveTrainerByName, withDayTrainers, sessionTrainers, getCoTrainers,
 } = require('../lib/sessionDays');
@@ -432,6 +433,13 @@ router.post('/:token/close', async (req, res) => {
   const { trainer_signed_name, trainer_email, trainer_phone, signature } = req.body || {};
   const signoffProblem = await validateTrainerSignoff(req.body);
   if (signoffProblem) return res.status(400).json({ error: signoffProblem });
+  // Respiratory Fit Testing: everyone's fit test result is required to close (lib/fitTest.js) -
+  // checked and saved before the session is marked closed, so a missing one just sends the
+  // trainer back to the form.
+  if (isFitTestSession(session)) {
+    const fitProblem = await saveFitResults(session, req.body);
+    if (fitProblem) return res.status(400).json({ error: fitProblem });
+  }
 
   const formattedTrainerPhone = formatPhoneNumber(trainer_phone);
   const ahaColumns = ahaColumnsFromBody(req.body || {});
@@ -536,17 +544,24 @@ router.post('/:token/close', async (req, res) => {
         continue; // eslint-disable-line no-continue
       }
     }
-    let certPath = null;
-    try {
-      // A toolbox talk has no certificate - attendance is still recorded on their profile below.
+    // A fit test that wasn't passed: no certificate or record for it (any other training taught
+    // alongside still gets one below).
+    const fitBlock = fitTestBlock(updatedSession, attendee);
+    if (fitBlock) {
+      await markFitNotPassed(updatedSession, attendee, fitBlock); // eslint-disable-line no-await-in-loop
+    } else {
+      let certPath = null;
+      try {
+        // A toolbox talk has no certificate - attendance is still recorded on their profile below.
+        // eslint-disable-next-line no-await-in-loop
+        if (updatedSession.session_kind !== 'toolbox_talk') certPath = await generateCertificate(certificateSession, attendee);
+      } catch (err) {
+        // eslint-disable-next-line no-console
+        console.error(`Certificate generation failed for attendee ${attendee.attendee_id}:`, err);
+      }
       // eslint-disable-next-line no-await-in-loop
-      if (updatedSession.session_kind !== 'toolbox_talk') certPath = await generateCertificate(certificateSession, attendee);
-    } catch (err) {
-      // eslint-disable-next-line no-console
-      console.error(`Certificate generation failed for attendee ${attendee.attendee_id}:`, err);
+      await processAttendee(updatedSession, attendee, certPath);
     }
-    // eslint-disable-next-line no-await-in-loop
-    await processAttendee(updatedSession, attendee, certPath);
 
     for (const additionalTraining of additionalTrainings) {
       // A shallow clone with the swapped label is all generateCertificate/buildCertificateFilename
@@ -576,9 +591,9 @@ router.post('/:token/close', async (req, res) => {
   // Completed forms emailed once close-out finishes (Keeley's request, 2026-09-22): a ZIP of the
   // attendees' certificates, the sign-in roster PDF, and the AHA roster for First Aid/CPR/AED -
   // attached, to the trainer and every app user (see lib/sessionCloseOut.js).
-  const { rosterPath, ahaRosterPath } = await regenerateRosters(updatedSession, attendeesFinal, additionalTrainings);
+  const { rosterPath, ahaRosterPath, fitRecordsPath } = await regenerateRosters(updatedSession, attendeesFinal, additionalTrainings);
   await sendCompletedFormsEmail({
-    session: updatedSession, additionalTrainings, attendees: attendeesFinal, rosterPath, ahaRosterPath, trainerProfileEmail,
+    session: updatedSession, additionalTrainings, attendees: attendeesFinal, rosterPath, ahaRosterPath, fitRecordsPath, trainerProfileEmail,
   });
 
   try {

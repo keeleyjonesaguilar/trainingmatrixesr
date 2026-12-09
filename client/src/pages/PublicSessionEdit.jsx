@@ -9,6 +9,9 @@ import { useParams } from 'react-router-dom';
 import { api } from '../api';
 import esrMark from '../assets/brand/esr-mark.png';
 import AhaRosterFields, { ahaFieldsFromSaved, ahaFieldsPayload } from '../components/AhaRosterFields';
+import FitTestFields, {
+  EMPTY_FIT_FIELDS, fitFieldsFromSaved, fitFieldsPayload, fitFieldsProblem, fitResultFor,
+} from '../components/FitTestFields';
 import { formatEasternDateTime, parseTimestamp, EASTERN_TZ } from '../lib/dates';
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -57,6 +60,7 @@ export default function PublicSessionEdit() {
   const [trainerEmail, setTrainerEmail] = useState('');
   const [trainerPhone, setTrainerPhone] = useState('');
   const [ahaFields, setAhaFields] = useState(null);
+  const [fitFields, setFitFields] = useState(EMPTY_FIT_FIELDS);
   const [toRemove, setToRemove] = useState([]);
   // People to add who aren't on the roster - name required, the rest optional; multi-day sessions
   // also pick which days they attended (all ticked to start).
@@ -77,6 +81,7 @@ export default function PublicSessionEdit() {
     setTrainerEmail(data.trainer_email);
     setTrainerPhone(data.trainer_phone);
     setAhaFields(ahaFieldsFromSaved(data.aha));
+    setFitFields(data.is_fit_test ? fitFieldsFromSaved(data.fit) : EMPTY_FIT_FIELDS);
     setToRemove([]);
     setToAdd([]);
     setDraft(blankDraft(data.days));
@@ -99,6 +104,14 @@ export default function PublicSessionEdit() {
   const toggleDraftDay = (day) => setDraft((d) => ({ ...d, days: d.days.includes(day) ? d.days.filter((x) => x !== day) : [...d.days, day].sort((a, b) => a - b) }));
 
   const duplicateIds = useMemo(() => likelyDuplicateIds(details?.attendees || []), [details]);
+
+  // Fit test class: everyone staying on the roster, and everyone being added, needs a result.
+  const fitPeople = details?.is_fit_test
+    ? [
+      ...details.attendees.filter((a) => !toRemove.includes(a.attendee_id)).map((a) => ({ key: a.attendee_id, name: a.trainee_name })),
+      ...toAdd.map((a) => ({ key: a.key, name: `${a.first_name} ${a.last_name}`.trim() })),
+    ]
+    : [];
 
   const unlock = async (e) => {
     e.preventDefault();
@@ -128,6 +141,10 @@ export default function PublicSessionEdit() {
     if (draft.first_name.trim() || draft.last_name.trim()) {
       return setFormError(`You started adding ${`${draft.first_name} ${draft.last_name}`.trim()} - click "Add to roster" or clear the name first.`);
     }
+    if (details.is_fit_test) {
+      const fitProblem = fitFieldsProblem(fitFields, fitPeople);
+      if (fitProblem) return setFormError(fitProblem);
+    }
     if (toRemove.length) {
       const names = details.attendees.filter((a) => toRemove.includes(a.attendee_id)).map((a) => a.trainee_name).join(', ');
       const ok = window.confirm(
@@ -143,8 +160,11 @@ export default function PublicSessionEdit() {
         trainer_email: trainerEmail.trim(),
         trainer_phone: trainerPhone.trim(),
         ...(details.is_aha ? ahaFieldsPayload(ahaFields) : {}),
+        ...(details.is_fit_test
+          ? fitFieldsPayload(fitFields, details.attendees.filter((a) => !toRemove.includes(a.attendee_id)).map((a) => a.attendee_id))
+          : {}),
         remove_attendee_ids: toRemove,
-        add_attendees: toAdd.map(({ key, ...a }) => a),
+        add_attendees: toAdd.map(({ key, ...a }) => (details.is_fit_test ? { ...a, fit: fitResultFor(fitFields, key) } : a)),
       });
       showDetails(result);
       setSavedMessage(`Saved${result.added_count ? ` - added ${result.added_count} ${result.added_count === 1 ? 'person' : 'people'}` : ''}. The updated roster and certificates have been emailed to you and the ESR team.`);
@@ -341,11 +361,14 @@ export default function PublicSessionEdit() {
               <button type="button" className="btn btn-secondary btn-sm" style={{ marginTop: 10 }} onClick={addDraft}>+ Add to roster</button>
             </div>
 
+            {/* After the roster changes above, so anyone added shows up here for their result. */}
+            {details.is_fit_test && <FitTestFields value={fitFields} onChange={setFitFields} people={fitPeople} />}
+
             <button className="btn btn-accent" type="submit" disabled={busy} style={{ width: '100%' }}>
               {busy ? 'Saving…' : changeSummary ? `Save Changes (${changeSummary})` : 'Save Changes'}
             </button>
             <p style={{ fontSize: 12, color: 'var(--color-text-muted)', textAlign: 'center', marginTop: 10 }}>
-              Saving rebuilds the roster{details.is_aha ? ' and AHA roster' : ''} and emails the updated forms.
+              Saving rebuilds the roster{details.is_aha ? ' and AHA roster' : ''}{details.is_fit_test ? ' and fit test records' : ''} and emails the updated forms.
             </p>
           </form>
         )}

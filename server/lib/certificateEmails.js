@@ -364,6 +364,7 @@ async function sendCompanyCertificates(sessionId, { emails, includeRoster = true
     };
     addFile(session.roster_pdf_path, buildRosterFilename(session, 'pdf'), { kind: 'PDF', label: 'Sign-In Roster', detail: 'Signed attendance roster for the session' });
     addFile(session.hs_roster_pdf_path, buildRosterFilename(session, 'pdf').replace('.pdf', '_AHA-Roster.pdf'), { kind: 'PDF', label: 'AHA Course Roster', detail: 'Completed AHA Heartsaver Course Roster' });
+    addFile(session.ft_records_pdf_path, buildRosterFilename(session, 'pdf').replace('.pdf', '_Fit-Test-Records.pdf'), { kind: 'PDF', label: 'Respirator Fit Test Records', detail: 'One Respirator Fit Test Record page per person' });
   }
   const totalBytes = attachments.reduce((sum, a) => sum + a.bytes, 0);
   if (totalBytes > MAX_ATTACHMENT_BYTES) {

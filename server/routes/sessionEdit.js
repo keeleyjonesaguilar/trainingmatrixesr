@@ -16,6 +16,9 @@ const { parseTimestamp } = require('../lib/dates');
 const {
   AHA_ROSTER_TRAINING_ID, AHA_FIELDS, ahaColumnsFromBody, getSessionWithClient, regenerateRosters, sendCompletedFormsEmail,
 } = require('../lib/sessionCloseOut');
+const {
+  isFitTestSession, cleanFitResult, fitResultProblem, writeFitColumns, saveFitResults, syncFitOutcome, fitDetails,
+} = require('../lib/fitTest');
 
 const router = express.Router();
 
@@ -90,12 +93,17 @@ async function sessionDetails(session) {
       ? parseList(session[field])
       : session[field] || '';
   }
+  // Respiratory Fit Testing with results recorded at close-out (lib/fitTest.js) - sessions closed
+  // before fit test records existed keep the plain edit page.
+  const isFitTest = isFitTestSession(session) && Boolean(Number(session.ft_recorded));
   return {
     trainer_signed_name: session.trainer_signed_name || session.trainer_name,
     trainer_email: session.trainer_email || '',
     trainer_phone: session.trainer_phone || '',
     is_aha: session.master_training_id === AHA_ROSTER_TRAINING_ID,
     aha,
+    is_fit_test: isFitTest,
+    fit: isFitTest ? await fitDetails(session) : null,
     attendees,
     // Multi-day: the days a trainer can tick for someone they add (Keeley's request, 2026-10-01).
     // A Multi Training Day lists its trainings the same way (`label` instead of a date).
@@ -140,6 +148,7 @@ router.post('/:editToken/save', async (req, res) => {
     return res.status(400).json({ error: 'Please enter a standard 10-digit trainer phone number.' });
   }
 
+  const isFitTest = isFitTestSession(session) && Boolean(Number(session.ft_recorded));
   // AHA fields only change on First Aid/CPR/AED sessions - anywhere else they don't print, so
   // they're left exactly as they were.
   const ahaColumns = session.master_training_id === AHA_ROSTER_TRAINING_ID ? ahaColumnsFromBody(body) : {};
@@ -170,25 +179,49 @@ router.post('/:editToken/save', async (req, res) => {
     if (session.total_days && !days.length) {
       return res.status(400).json({ error: `Tick at least one ${isMultiTrainingDay(session) ? 'training' : 'day'} for ${firstName} ${lastName}.` });
     }
-    cleanAdds.push({ firstName, lastName, phone, jobTitle: String(raw?.job_title || '').trim(), email, days });
+    // A fit test class: everyone added needs their fit test result too.
+    let fitCols = null;
+    if (isFitTest) {
+      fitCols = cleanFitResult(raw?.fit || {});
+      const problem = fitResultProblem(fitCols);
+      if (problem) return res.status(400).json({ error: `Fit test result for ${firstName} ${lastName}: ${problem}.` });
+    }
+    cleanAdds.push({ firstName, lastName, phone, jobTitle: String(raw?.job_title || '').trim(), email, days, fitCols });
+  }
+  const removeIds = Array.isArray(body.remove_attendee_ids) ? body.remove_attendee_ids.map(String) : [];
+  if (isFitTest) {
+    const fitProblem = await saveFitResults(session, body, { skipIds: removeIds });
+    if (fitProblem) return res.status(400).json({ error: fitProblem });
   }
   const trainerLabel = `Trainer: ${session.trainer_signed_name || session.trainer_name}`;
   const addedNames = [];
   for (const add of cleanAdds) {
     /* eslint-disable no-await-in-loop */
     const attendeeId = await insertManualAttendee(session, add);
+    if (add.fitCols) await writeFitColumns(attendeeId, add.fitCols);
     if (session.total_days) await markDaysAttended(session, attendeeId, add.days, trainerLabel);
     await certifyAfterClose(session, attendeeId, `Added by the trainer after close-out; attended ${add.days.length} of ${session.total_days} days.`);
     /* eslint-enable no-await-in-loop */
     addedNames.push(`${add.firstName} ${add.lastName}`);
   }
 
-  const removeIds = Array.isArray(body.remove_attendee_ids) ? body.remove_attendee_ids.map(String) : [];
   const removedNames = [];
   for (const attendeeId of removeIds) {
     // eslint-disable-next-line no-await-in-loop
     const removed = await removeAttendee(session.session_id, attendeeId);
     if (removed) removedNames.push(removed.trainee_name);
+  }
+
+  // A changed fit test result: a new Pass gets the certificate and record, a Pass changed to Fail or
+  // Not performed loses them.
+  const fitChanges = [];
+  if (isFitTest) {
+    const fitSession = await getSessionWithClient(session.session_id);
+    const current = await dbAll('SELECT attendee_id, trainee_name FROM session_attendees WHERE session_id = ?', [session.session_id]);
+    for (const a of current) {
+      const outcome = await syncFitOutcome(fitSession, a.attendee_id); // eslint-disable-line no-await-in-loop
+      if (outcome) fitChanges.push(`${a.trainee_name} ${outcome === 'certified' ? 'now certified' : 'certificate removed'}`);
+    }
   }
 
   const updatedSession = await getSessionWithClient(session.session_id);
@@ -197,12 +230,12 @@ router.post('/:editToken/save', async (req, res) => {
     'SELECT * FROM session_additional_trainings WHERE session_id = ? ORDER BY display_order',
     [session.session_id]
   );
-  const { rosterPath, ahaRosterPath } = await regenerateRosters(updatedSession, attendees, additionalTrainings);
+  const { rosterPath, ahaRosterPath, fitRecordsPath } = await regenerateRosters(updatedSession, attendees, additionalTrainings);
   const trainerProfileEmail = updatedSession.trainer_employee_id
     ? (await dbGet('SELECT email FROM employees WHERE employee_id = ?', [updatedSession.trainer_employee_id]))?.email || null
     : null;
   await sendCompletedFormsEmail({
-    session: updatedSession, additionalTrainings, attendees, rosterPath, ahaRosterPath, trainerProfileEmail, isUpdate: true,
+    session: updatedSession, additionalTrainings, attendees, rosterPath, ahaRosterPath, fitRecordsPath, trainerProfileEmail, isUpdate: true,
   });
 
   logActivity({
@@ -211,7 +244,10 @@ router.post('/:editToken/save', async (req, res) => {
     entityType: 'training_session',
     entityId: session.session_id,
     entityLabel: `${updatedSession.training_type_label} · ${updatedSession.client_name}`,
-    details: [addedNames.length ? `Added: ${addedNames.join(', ')}` : '', removedNames.length ? `Removed: ${removedNames.join(', ')}` : '']
+    details: [
+      addedNames.length ? `Added: ${addedNames.join(', ')}` : '', removedNames.length ? `Removed: ${removedNames.join(', ')}` : '',
+      fitChanges.length ? `Fit test: ${fitChanges.join(', ')}` : '',
+    ]
       .filter(Boolean).join('; ') || null,
     req,
   });

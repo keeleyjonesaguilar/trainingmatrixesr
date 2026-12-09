@@ -4,6 +4,9 @@ import { api } from '../api';
 import esrMark from '../assets/brand/esr-mark.png';
 import SignaturePad from '../components/SignaturePad';
 import AhaRosterFields, { AHA_ROSTER_TRAINING_ID, EMPTY_AHA_FIELDS, ahaFieldsPayload } from '../components/AhaRosterFields';
+import FitTestFields, {
+  FIT_TEST_TRAINING_ID, EMPTY_FIT_FIELDS, fitFieldsPayload, fitFieldsProblem,
+} from '../components/FitTestFields';
 import { formatShortDate, parseTimestamp, EASTERN_TZ } from '../lib/dates';
 
 function formatDate(d) {
@@ -556,6 +559,44 @@ export default function PublicSignIn() {
   // AHA Heartsaver Course Roster fields (Keeley's request, 2026-09-21) - only ever shown/sent
   // when this session's training is First Aid/CPR/AED; every other training ignores them.
   const [ahaFields, setAhaFields] = useState(EMPTY_AHA_FIELDS);
+  // Respirator Fit Test Records (2026-12-08) - each signed-in person's result, for Respiratory Fit
+  // Testing sessions. The list of people comes from the trainer's live roster (behind the PIN).
+  // Kept on the trainer's phone until the class is closed (2026-12-09), so a reload halfway through
+  // a big class doesn't lose every result already entered.
+  const fitDraftKey = `esr-fit-draft-${token}`;
+  const readFitDraft = () => {
+    try {
+      return JSON.parse(localStorage.getItem(fitDraftKey) || 'null');
+    } catch {
+      return null;
+    }
+  };
+  const [fitFields, setFitFields] = useState(() => readFitDraft()?.fields || EMPTY_FIT_FIELDS);
+  const [fitPeople, setFitPeople] = useState(() => readFitDraft()?.people || null);
+  useEffect(() => {
+    if (fitPeople === null && fitFields === EMPTY_FIT_FIELDS) return;
+    try {
+      localStorage.setItem(fitDraftKey, JSON.stringify({ fields: fitFields, people: fitPeople }));
+    } catch {
+      // Storage full or blocked - the form still works, it just won't survive a reload.
+    }
+  }, [fitDraftKey, fitFields, fitPeople]);
+  const [fitLoading, setFitLoading] = useState(false);
+  const [fitError, setFitError] = useState('');
+  const loadFitPeople = async () => {
+    setFitError('');
+    if (!pin.trim()) return setFitError('Enter the trainer PIN above first.');
+    setFitLoading(true);
+    try {
+      const roster = await api.publicRoster(token, pin.trim());
+      setFitPeople(roster.attendees.map((a) => ({ key: a.attendee_id, name: a.trainee_name })));
+    } catch (err) {
+      setFitError(err.message);
+    } finally {
+      setFitLoading(false);
+    }
+    return undefined;
+  };
 
   const load = () => {
     api
@@ -654,6 +695,13 @@ export default function PublicSignIn() {
     if (!trainerPhone.trim()) return setFormError(t('err_trainer_phone'));
     if (!pin.trim()) return setFormError(t('err_trainer_pin'));
     if (sigRef.current?.isEmpty()) return setFormError(t('err_trainer_signature'));
+    const isFitClose = info?.master_training_id === FIT_TEST_TRAINING_ID && !info.multi_training_day
+      && !(Number(info.total_days) > 1 && info.current_day < info.total_days);
+    if (isFitClose) {
+      if (!fitPeople) return setFormError('Fit test results: tap "Load the people signed in" and enter each person\'s result.');
+      const fitProblem = fitFieldsProblem(fitFields, fitPeople);
+      if (fitProblem) return setFormError(fitProblem);
+    }
     setSubmitting(true);
     try {
       // Before a multi-day course's last day, the trainer signs off their day instead of closing.
@@ -692,7 +740,13 @@ export default function PublicSignIn() {
         signature: sigRef.current.toDataURL(),
         trainer_notes: trainerNotes.trim(),
         ...(isAhaSession ? ahaFieldsPayload(ahaFields) : {}),
+        ...(isFitClose ? fitFieldsPayload(fitFields, fitPeople.map((p) => p.key)) : {}),
       });
+      try {
+        localStorage.removeItem(fitDraftKey);
+      } catch {
+        // Nothing saved to clear.
+      }
       setClosedNow(true);
     } catch (err) {
       setFormError(err.message);
@@ -1158,6 +1212,26 @@ export default function PublicSignIn() {
                 </div>
                 {info.master_training_id === AHA_ROSTER_TRAINING_ID && !isSignoffDay && (
                   <AhaRosterFields value={ahaFields} onChange={setAhaFields} />
+                )}
+                {info.master_training_id === FIT_TEST_TRAINING_ID && !isMultiTraining && !isSignoffDay && (
+                  <FitTestFields
+                    value={fitFields}
+                    onChange={setFitFields}
+                    people={fitPeople || []}
+                    toolbar={(
+                      <div style={{ margin: '4px 0 8px' }}>
+                        {fitError && <p className="error-banner" style={{ margin: '0 0 8px' }}>{fitError}</p>}
+                        <button type="button" className="btn btn-secondary btn-sm" disabled={fitLoading} onClick={loadFitPeople}>
+                          {fitLoading ? 'Loading…' : fitPeople ? 'Refresh list' : 'Load the people signed in'}
+                        </button>
+                      </div>
+                    )}
+                    emptyNote={(
+                      <p style={{ fontSize: 13, color: 'var(--color-text-muted)', margin: 0 }}>
+                        {fitPeople ? 'No one has signed in yet.' : 'Enter the trainer PIN above, then load the list to enter each person\'s result.'}
+                      </p>
+                    )}
+                  />
                 )}
                 <div className="field">
                   <label>{t('trainer_notes')}</label>
