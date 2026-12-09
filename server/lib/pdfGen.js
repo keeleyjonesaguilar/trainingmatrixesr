@@ -403,9 +403,18 @@ function generateRosterPdf(session, attendees) {
   doc.moveDown(0.5);
   doc.font('Helvetica-Bold').fontSize(12).fillColor('#111111').text(session.session_days?.length ? 'Final Close-Out' : 'Trainer Sign-Off');
   doc.font('Helvetica').fontSize(10).fillColor('#333333');
-  doc.text(pdfSafeText(`Trainer: ${session.trainer_signed_name || session.trainer_name}`));
-  doc.text(pdfSafeText(`Trainer Email: ${session.trainer_email || '—'}`));
-  doc.text(`Closed: ${formatDateTime(session.closed_at)}`);
+  if (session.office_closed_by && !session.trainer_signature) {
+    // Office close-out (2026-12-09): the trainer never signed - say who closed it instead.
+    const lastDay = session.session_days?.[session.session_days.length - 1];
+    const trainer = (lastDay && (lastDay.signed_trainer_name || lastDay.assigned_trainer_name)) || session.trainer_name;
+    doc.text(pdfSafeText(`Trainer: ${trainer}`));
+    doc.text(pdfSafeText(`Closed by the office: ${session.office_closed_by} - no trainer signature`));
+    doc.text(`Closed: ${formatDateTime(session.closed_at)}`);
+  } else {
+    doc.text(pdfSafeText(`Trainer: ${session.trainer_signed_name || session.trainer_name}`));
+    doc.text(pdfSafeText(`Trainer Email: ${session.trainer_email || '—'}`));
+    doc.text(`Closed: ${formatDateTime(session.closed_at)}`);
+  }
   const trainerImageTop = doc.y + 2;
   const trainerSig = b64ToBuffer(session.trainer_signature);
   if (trainerSig) {

@@ -22,6 +22,7 @@ const { totalDuration } = require('../lib/durations');
 const { sendTrainerSummary } = require('../lib/trainerSummary');
 const { sendClassNeedsRequest, sendClassNeedsRequestSafely } = require('../lib/classNeedsRequest');
 const { notifyAllUsers } = require('../lib/notifications');
+const { finishCloseOut } = require('../lib/finishCloseOut');
 const { attendeeEmailOptions, sendAttendeeCertificates, sendCompanyCertificates } = require('../lib/certificateEmails');
 const { easternLocalToUtcText } = require('../lib/dates');
 const { labeledQrPng } = require('../lib/qrLabel');
@@ -1531,6 +1532,50 @@ router.put('/:id/fit-tests', requireAdmin, async (req, res) => {
     entityLabel: `${session.training_type_label} · ${session.client_name}`, details: changes.join(', ') || null, req,
   });
   res.json({ ok: true, changes });
+});
+
+// Office close-out (Keeley's request, 2026-12-09): closes a session its trainer never signed off,
+// with no trainer signature - the roster prints who in the office closed it and when instead.
+// Everything else is the trainer's close-out (lib/finishCloseOut.js): certificates, training
+// records (dated by the class, not by today), rosters, the completed-forms email and the bell.
+router.post('/:id/office-close', requireAdmin, async (req, res) => {
+  const session = await dbGet(`${SESSION_WITH_CLIENT_SQL} WHERE ts.session_id = ?`, [req.params.id]);
+  if (!session) return res.status(404).json({ error: 'Session not found' });
+  if (session.status === 'closed') return res.status(400).json({ error: 'This session is already closed.' });
+  // A live server only: closing builds certificates and rosters on its disk.
+  if (process.env.RENDER !== 'true' && process.env.ALLOW_LOCAL_ROSTER_REBUILD !== 'on' && process.env.TEST_SITE !== '1') {
+    return res.status(400).json({ error: 'Close sessions from the live site (esr-training.com) - this copy of the app stores files on this computer only.' });
+  }
+  // Same rules as the trainer's close-out: the last training / last day has to be the open one.
+  if (isMultiTrainingDay(session) && session.current_day < session.total_days) {
+    const parts = await trainingParts(session);
+    return res.status(400).json({ error: `${parts[session.current_day - 1].label} is still open. Start the last training (${parts[parts.length - 1].label}) before closing.` });
+  }
+  if (session.total_days && !isMultiTrainingDay(session) && session.current_day < session.total_days) {
+    return res.status(400).json({ error: `This ${session.total_days}-day session is still on Day ${session.current_day}. Day ${session.current_day} has to be signed off by its trainer first.` });
+  }
+  // Fit testing needs each person's result, which only the trainer's close-out form collects.
+  if (isFitTestSession(session)) {
+    return res.status(400).json({ error: "Respiratory fit testing needs each person's fit test result - close it from the trainer's close-out page." });
+  }
+
+  const closedBy = String(req.user.full_name || req.user.username || '').trim() || 'Office';
+  await dbRun(
+    `UPDATE training_sessions SET status = 'closed', closed_at = now_utc_text(), office_closed_by = ? WHERE session_id = ? AND status = 'open'`,
+    [closedBy, session.session_id]
+  );
+  // The forms go to the trainer who taught the last day (their profile email) as well as the office.
+  const days = await getSessionDays(session);
+  const lastDay = days[days.length - 1];
+  const trainerId = (lastDay && (lastDay.signed_trainer_employee_id || lastDay.assigned_trainer_employee_id)) || session.trainer_employee_id;
+  const trainerProfileEmail = trainerId ? (await dbGet('SELECT email FROM employees WHERE employee_id = ?', [trainerId]))?.email || null : null;
+
+  const { attendee_count } = await finishCloseOut(session, { trainerProfileEmail });
+  logActivity({
+    actor: req.user, action: 'session_office_closed', entityType: 'training_session', entityId: session.session_id,
+    entityLabel: `${session.training_type_label} · ${session.client_name}`, details: `Closed by the office (${closedBy}) - no trainer signature`, req,
+  });
+  res.json({ ok: true, attendee_count });
 });
 
 router.post('/:id/rebuild-rosters', requireAdmin, async (req, res) => {

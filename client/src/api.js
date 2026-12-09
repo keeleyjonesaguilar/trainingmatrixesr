@@ -267,6 +267,7 @@ export const api = {
     request(`/training-sessions/${sessionId}/attendees/${attendeeId}/days/${day}`, { method: 'DELETE' }),
   getSessionEditLink: (sessionId) => request(`/training-sessions/${sessionId}/edit-link`, { method: 'POST' }),
   rebuildSessionRosters: (sessionId) => request(`/training-sessions/${sessionId}/rebuild-rosters`, { method: 'POST' }),
+  officeCloseSession: (sessionId) => request(`/training-sessions/${sessionId}/office-close`, { method: 'POST' }),
   // Re-send the class summary (details, links, QR codes) to every trainer on an open session.
   sendTrainerSummary: (sessionId) => request(`/training-sessions/${sessionId}/trainer-summary`, { method: 'POST' }),
   // TEMPORARY (Keeley, 2026-10-14) - scheduled class summary emails.

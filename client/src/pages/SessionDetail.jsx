@@ -1070,6 +1070,29 @@ Their certificate and the training record it added to their employee file will b
     }
   };
 
+  // Office close-out (2026-12-09): closes a class its trainer never signed off - no signature is
+  // made up; the roster says the office closed it. Same certificates/records/email as normal.
+  const [officeClosing, setOfficeClosing] = useState(false);
+  const officeClose = async () => {
+    const count = (session.attendees || []).length;
+    const ok = window.confirm(
+      `Close this class from the office, without a trainer signature?\n\n` +
+      `This does everything the trainer's close-out does: certificates and training records for the ${count} attendee(s) ` +
+      `(dated by the class, not today), the rosters, and the completed-forms email to the trainer and the office.\n\n` +
+      `The roster will say it was closed by the office, with no trainer signature. This can't be undone here.`
+    );
+    if (!ok) return;
+    setOfficeClosing(true);
+    try {
+      await api.officeCloseSession(id);
+      load();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setOfficeClosing(false);
+    }
+  };
+
   const [rebuilding, setRebuilding] = useState(false);
   const [showDocsUpload, setShowDocsUpload] = useState(false);
   const rebuildRosters = async () => {
@@ -1270,6 +1293,9 @@ Their certificate and the training record it added to their employee file will b
       </div>
       <p className="page-subtitle">
         <span className={`badge badge-${session.status}`}>{session.status === 'open' ? 'Open' : 'Closed'}</span>
+        {session.status === 'closed' && session.office_closed_by && (
+          <>{' '}· Closed by the office ({session.office_closed_by}), no trainer signature</>
+        )}
         {session.total_days && (
           <>
             {' '}·{' '}
@@ -1286,6 +1312,9 @@ Their certificate and the training record it added to their employee file will b
         )}
         {isAdmin && !editingSession && (
           <>{' '}· <button type="button" className="link-button" onClick={() => setEditingSession(true)}>Edit session details</button></>
+        )}
+        {isAdmin && session.status === 'open' && session.session_kind !== 'toolbox_talk' && (
+          <>{' '}· <button type="button" className="link-button" disabled={officeClosing} onClick={officeClose}>{officeClosing ? 'Closing…' : 'Close from the office (no signature)'}</button></>
         )}
         {/* Just a link until the class has a public sign-up - the full section shows after that. */}
         {isAdmin && session.session_kind !== 'toolbox_talk' && !session.public_signup_token && !settingUpSignup && (
