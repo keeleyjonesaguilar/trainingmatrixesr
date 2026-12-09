@@ -15,7 +15,6 @@ const { v4: uuidv4 } = require('uuid');
 const { dbGet, dbAll, dbRun } = require('../db');
 const { isMultiTrainingDay } = require('./sessionParts');
 const { findOrCreateEmployee } = require('./sessionRecords');
-const { inkOnlyPng, isPngDataUrl } = require('./ahaRoster');
 
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, '..', '..', 'data');
 
@@ -355,113 +354,10 @@ async function fileFitDocument(session, attendee, filePath) {
   await dbRun('UPDATE session_attendees SET fit_document_id = ? WHERE attendee_id = ?', [documentId, attendee.attendee_id]);
 }
 
-// ---- N95 Voluntary Respirator Use Form ---------------------------------------------------------
-// Everyone who passes also signs ESR's N95 Voluntary Respirator Use Form (OSHA 1910.134 Appendix D)
-// - Keeley's request, 2026-12-09: filled out for them with their own sign-in signature, the
-// trainer's close-out signature as Program Administrator, and the date of the test (the paper
-// form's dates were pre-printed, so it's drawn fresh here rather than stamped on that file).
-
-const VOLUNTARY_INTRO = 'Respirators are an effective method of protection against designated hazards when properly '
-  + 'selected and worn. Respirator use is encouraged, even when exposures are below the exposure limit, to provide an '
-  + 'additional level of comfort and protection for workers. However, if a respirator is used improperly or not kept '
-  + 'clean, the respirator itself can become a hazard to the worker. Sometimes, workers may wear respirators to avoid '
-  + 'exposures to hazards, even if the amount of hazardous substance does not exceed the limits set by OSHA standards. '
-  + 'If your employer provides respirators for your voluntary use, or if you provide your own respirator, you need to '
-  + 'take certain precautions to be sure that the respirator itself does not present a hazard.';
-
-const VOLUNTARY_STEPS = [
-  'Read and heed all instructions provided by the manufacturer on use, maintenance, cleaning and care, and warnings '
-    + 'regarding the respirators limitations.',
-  'Choose respirators certified for use to protect against the contaminant of concern. NIOSH, the National Institute '
-    + 'for Occupational Safety and Health of the U.S. Department of Health and Human Services, certifies respirators. A '
-    + 'label or statement of certification should appear on the respirator or respirator packaging. It will tell you '
-    + 'what the respirator is designed for and how much it will protect you.',
-  'Do not wear your respirator into atmospheres containing contaminants for which your respirator is not designed to '
-    + 'protect against. For example, a respirator designed to filter dust particles will not protect you against gases, '
-    + 'vapors, or very small solid particles of fumes or smoke.',
-  "Keep track of your respirator so that you do not mistakenly use someone else's respirator.",
-];
-
-// A captured signature (data URL) cropped to its ink on a see-through background, or null.
-function signatureInk(dataUrl) {
-  if (!isPngDataUrl(dataUrl)) return null;
-  try {
-    const ink = inkOnlyPng(Buffer.from(dataUrl.split(',')[1], 'base64'));
-    // A speck (a stray tap on the pad) would be blown up into a solid box - leave the line blank.
-    if (!ink || ink.readUInt32BE(16) < 6 || ink.readUInt32BE(20) < 6) return null;
-    return ink;
-  } catch {
-    return null;
-  }
-}
-
-function drawVoluntaryPage(doc, d) {
-  const L = 72;
-  const W = 468;
-  doc.fillColor('#000').strokeColor('#000');
-  doc.font('Times-Bold').fontSize(16).text('N95 Voluntary Respirator Use Form', L, 74, { width: W, align: 'center' });
-  doc.font('Times-Roman').fontSize(12);
-  doc.text('Appendix C & D - Voluntary Use Respirators', L, 124, { width: W });
-  doc.moveDown(1);
-  doc.text('Information for Employees who voluntarily Use Respirators', { width: W });
-  doc.moveDown(1);
-  doc.text('SubPart Title: Personal Protective Equipment', { width: W });
-  doc.moveDown(1);
-  doc.font('Times-Bold').text('APPENDIX D', { continued: true })
-    .font('Times-Roman').text(' to Sec. 1910.134 (Mandatory) Information for Employees Using Respirators When Not Required Under the Standard', { width: W });
-  doc.moveDown(1);
-  doc.text(VOLUNTARY_INTRO, { width: W });
-  doc.moveDown(2);
-  doc.font('Times-Bold').text('You should do the following:', { width: W });
-  doc.moveDown(1);
-  doc.font('Times-Roman');
-  VOLUNTARY_STEPS.forEach((step, i) => {
-    const top = doc.y;
-    doc.text(`${i + 1}.`, L + 18, top, { width: 18 });
-    doc.text(step, L + 36, top, { width: W - 36 });
-  });
-
-  // The two signature lines, where the paper form has them.
-  const line = (label, y, signature, printedName) => {
-    doc.font('Times-Roman').fontSize(12).text(label, L, y, { lineBreak: false });
-    const lineX0 = L + doc.widthOfString(label) + 4;
-    const lineX1 = 384;
-    doc.lineWidth(0.75).moveTo(lineX0, y + 12).lineTo(lineX1, y + 12).stroke();
-    doc.text('Date:', lineX1 + 4, y, { lineBreak: false });
-    const dateX0 = lineX1 + 4 + doc.widthOfString('Date:') + 3;
-    doc.moveTo(dateX0, y + 12).lineTo(534, y + 12).stroke();
-    doc.font('Helvetica').fontSize(11).text(d.date, dateX0 + 4, y - 1, { lineBreak: false });
-    const ink = signatureInk(signature);
-    if (ink) {
-      // Resting on the line, a little taller than the text the way a handwritten one is.
-      const box = [lineX1 - lineX0 - 12, 30];
-      const img = doc.openImage(ink);
-      const scale = Math.min(box[0] / img.width, box[1] / img.height);
-      doc.image(img, lineX0 + 8, y + 10 - img.height * scale, { width: img.width * scale, height: img.height * scale });
-    }
-    if (printedName) {
-      doc.font('Helvetica').fontSize(8).fillColor('#444').text(printedName, lineX0 + 8, y + 15, { lineBreak: false });
-      doc.fillColor('#000');
-    }
-  };
-  line('Employee Signature:', 657, d.employeeSignature, d.name);
-  line('Program Administrator:', 699, d.trainerSignature, d.trainerName ? `${d.trainerName}, Trainer` : '');
-}
-
-function writeVoluntaryPdf(filePath, page) {
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  return new Promise((resolve, reject) => {
-    const doc = new PDFDocument({ size: 'LETTER', margin: 0, info: { Title: 'N95 Voluntary Respirator Use Form' } });
-    const stream = fs.createWriteStream(filePath);
-    stream.on('finish', () => resolve(filePath));
-    stream.on('error', reject);
-    doc.pipe(stream);
-    drawVoluntaryPage(doc, page);
-    doc.end();
-  });
-}
-
-// Takes the form back off their profile (their result is no longer a Pass, or they're removed).
+// ---- N95 Voluntary Respirator Use Form (dropped) ------------------------------------------------
+// Briefly (2026-12-09) every Pass also got a signed N95 Voluntary Respirator Use Form on their
+// profile; Keeley dropped it the same day. Any one made then is taken back off when the class is
+// closed or edited again.
 async function removeVoluntaryForm(attendee) {
   if (attendee.fit_voluntary_document_id) {
     await dbRun('DELETE FROM employee_documents WHERE document_id = ?', [attendee.fit_voluntary_document_id]);
@@ -470,45 +366,6 @@ async function removeVoluntaryForm(attendee) {
   if (attendee.fit_voluntary_document_id || attendee.fit_voluntary_path) {
     await dbRun('UPDATE session_attendees SET fit_voluntary_path = NULL, fit_voluntary_document_id = NULL WHERE attendee_id = ?', [attendee.attendee_id]);
   }
-}
-
-// A Pass: write (or rewrite) their signed form and file it under Respiratory Fit Testing on their
-// profile Documents. Anything else: make sure there isn't one.
-async function syncVoluntaryForm(session, attendee, dir) {
-  if (attendee.fit_result !== 'pass' || !attendee.employee_id) {
-    await removeVoluntaryForm(attendee);
-    return;
-  }
-  const filePath = await writeVoluntaryPdf(path.join(dir, `${attendee.attendee_id}-n95-voluntary-use.pdf`), {
-    date: formatDate(session.session_date).replace(/\//g, ' / '),
-    name: attendee.trainee_name,
-    employeeSignature: attendee.signature,
-    trainerSignature: session.trainer_signature,
-    trainerName: session.trainer_signed_name || session.trainer_name,
-  });
-  const label = 'N95 Voluntary Respirator Use Form';
-  const existing = attendee.fit_voluntary_document_id
-    ? await dbGet('SELECT document_id FROM employee_documents WHERE document_id = ?', [attendee.fit_voluntary_document_id])
-    : null;
-  if (existing) {
-    await dbRun(
-      'UPDATE employee_documents SET employee_id = ?, label = ?, file_path = ?, training_id = ? WHERE document_id = ?',
-      [attendee.employee_id, label, filePath, FIT_TEST_TRAINING_ID, existing.document_id]
-    );
-    await dbRun('UPDATE session_attendees SET fit_voluntary_path = ? WHERE attendee_id = ?', [filePath, attendee.attendee_id]);
-    return;
-  }
-  const documentId = uuidv4();
-  await dbRun(
-    `INSERT INTO employee_documents (document_id, employee_id, label, filename, file_path, uploaded_by, training_id)
-     VALUES (?, ?, ?, ?, ?, ?, ?)`,
-    [documentId, attendee.employee_id, label, `${label}.pdf`, filePath,
-      `Trainer: ${session.trainer_signed_name || session.trainer_name}`, FIT_TEST_TRAINING_ID]
-  );
-  await dbRun(
-    'UPDATE session_attendees SET fit_voluntary_path = ?, fit_voluntary_document_id = ? WHERE attendee_id = ?',
-    [filePath, documentId, attendee.attendee_id]
-  );
 }
 
 // Builds every person's page (filing each on their profile) and the combined PDF for the email and
@@ -534,10 +391,10 @@ async function generateFitRecords(session, attendees) {
       console.error(`Fit test record failed for attendee ${attendee.attendee_id}:`, err);
     }
     try {
-      await syncVoluntaryForm(session, attendee, dir);
+      await removeVoluntaryForm(attendee);
     } catch (err) {
       // eslint-disable-next-line no-console
-      console.error(`N95 voluntary use form failed for attendee ${attendee.attendee_id}:`, err);
+      console.error(`N95 voluntary use form clean-up failed for attendee ${attendee.attendee_id}:`, err);
     }
     /* eslint-enable no-await-in-loop */
   }
@@ -580,6 +437,5 @@ module.exports = {
   syncFitOutcome,
   generateFitRecords,
   writeRecordsPdf,
-  writeVoluntaryPdf,
   fitDetails,
 };
