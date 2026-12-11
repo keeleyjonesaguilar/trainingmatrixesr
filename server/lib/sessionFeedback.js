@@ -195,14 +195,20 @@ async function trainerFeedbackByClass(employeeId) {
 // (Keeley's request, 2026-12-02: "a way to export all reviews for each trainer"). Per-trainer
 // ratings since 2026-10-01, plus old whole-session feedback credited to everyone who taught that
 // class (lead, a multi-day course's day trainer, or co-trainer), the same rule as the profile.
-// Optional filters: trainerId (an employee_id), from/to (class date, YYYY-MM-DD), commentsOnly.
+// Optional filters: trainerId (an employee_id), from/to (class date, YYYY-MM-DD), sessionId (one
+// class), training (a training label, e.g. every Forklift class - Keeley, 2026-12-11: "export
+// trainer reviews by class they taught"), commentsOnly.
 // Anonymous - trainee names never appear. Newest class first, grouped by trainer on the page.
-async function trainerReviews({ trainerId = '', from = '', to = '', commentsOnly = false } = {}) {
+async function trainerReviews({
+  trainerId = '', from = '', to = '', sessionId = '', training = '', commentsOnly = false,
+} = {}) {
   const isDate = (v) => /^\d{4}-\d{2}-\d{2}$/.test(v || '');
   const dateClauses = [];
   const dateParams = [];
   if (isDate(from)) { dateClauses.push('ts.session_date >= ?'); dateParams.push(from); }
   if (isDate(to)) { dateClauses.push('ts.session_date <= ?'); dateParams.push(to); }
+  if (sessionId) { dateClauses.push('ts.session_id = ?'); dateParams.push(sessionId); }
+  if (training) { dateClauses.push('ts.training_type_label = ?'); dateParams.push(training); }
   const dateWhere = dateClauses.length ? ` AND ${dateClauses.join(' AND ')}` : '';
   const select = `sf.effectiveness_rating, sf.submitted_at, ts.session_id, ts.session_date, ts.training_type_label, c.client_name`;
 
@@ -250,7 +256,30 @@ async function trainerReviews({ trainerId = '', from = '', to = '', commentsOnly
     .filter((r) => !commentsOnly || r.comment)
     .sort((a, b) => a.trainer_name.localeCompare(b.trainer_name)
       || String(b.session_date).localeCompare(String(a.session_date))
+      || String(a.session_id).localeCompare(String(b.session_id)) // keeps one class's reviews together
       || String(b.submitted_at).localeCompare(String(a.submitted_at)));
+}
+
+// One trainer's reviews split by the class they taught, for the "by class" export. Keeps the
+// rows' order (newest class first). Same totals as summarizeTrainerReviews, per class.
+function summarizeReviewsByClass(rows) {
+  const groups = new Map();
+  for (const r of rows) {
+    if (!groups.has(r.session_id)) {
+      groups.set(r.session_id, {
+        session_id: r.session_id, session_date: r.session_date, training_type_label: r.training_type_label, client_name: r.client_name, rows: [],
+      });
+    }
+    groups.get(r.session_id).rows.push(r);
+  }
+  const avgOf = (list) => (list.length ? list.reduce((a, b) => a + b, 0) / list.length : null);
+  return [...groups.values()].map((g) => ({
+    ...g,
+    count: g.rows.length,
+    avg_rating: avgOf(g.rows.map((r) => r.trainer_rating).filter((v) => v !== null)),
+    avg_effectiveness: avgOf(g.rows.map((r) => r.effectiveness_rating).filter((v) => v !== null)),
+    comment_count: g.rows.filter((r) => r.comment).length,
+  }));
 }
 
 // Per-trainer totals for the export's headings: responses, average stars, average training
@@ -315,5 +344,5 @@ async function creditOldMultiDayFeedback({ dryRun = false } = {}) {
 
 module.exports = {
   TAUGHT_SESSIONS_SQL, sessionFeedbackSummary, trainerRatingSummary, trainerFeedbackComments, trainerFeedbackByClass, creditOldMultiDayFeedback,
-  trainerReviews, summarizeTrainerReviews,
+  trainerReviews, summarizeTrainerReviews, summarizeReviewsByClass,
 };

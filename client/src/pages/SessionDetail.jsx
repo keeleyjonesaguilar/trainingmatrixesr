@@ -15,6 +15,7 @@ import AttendeeDocumentsUpload from '../components/AttendeeDocumentsUpload.jsx';
 import PublicSignupPanel from '../components/PublicSignupPanel.jsx';
 import ClassPowerpoints from '../components/ClassPowerpoints.jsx';
 import ClassNeeds from '../components/ClassNeeds.jsx';
+import { trainerReviewsHref } from '../components/TrainerReviewsReport.jsx';
 import FitTestFields, {
   FIT_TEST_TRAINING_ID, fitFieldsFromSaved, fitFieldsPayload, fitFieldsProblem, fitSavedFromSession,
 } from '../components/FitTestFields.jsx';
@@ -1918,7 +1919,13 @@ Their certificate and the training record it added to their employee file will b
           submitted, since there's nothing to show before that. */}
       {session.feedback && session.feedback.length > 0 && (
         <div className="card" style={{ marginTop: 20 }}>
-          <h3 style={{ marginTop: 0, fontSize: 14 }}>Feedback ({session.feedback.length} response{session.feedback.length === 1 ? '' : 's'})</h3>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 8 }}>
+            <h3 style={{ margin: 0, fontSize: 14, flex: 1 }}>Feedback ({session.feedback.length} response{session.feedback.length === 1 ? '' : 's'})</h3>
+            {/* This class's trainer reviews, a section per trainer (Keeley, 2026-12-11) - same
+                download as Reports > Trainer Reviews for one class. */}
+            <a className="btn btn-secondary" href={trainerReviewsHref('pdf', { sessionId: id })} download>Export reviews (PDF)</a>
+            <a className="btn btn-secondary" href={trainerReviewsHref('csv', { sessionId: id })} download>CSV</a>
+          </div>
           <div style={{ display: 'flex', gap: 32, marginBottom: 16 }}>
             <div>
               <div style={{ fontSize: 12, color: 'var(--color-text-muted)' }}>Avg. Effectiveness</div>

@@ -199,7 +199,9 @@ router.get('/monthly-client.:format(csv|pdf)', async (req, res) => {
 // trainee rating and comment, grouped by trainer, from the Reports card or a trainer's profile.
 // Query: trainer_id (blank = every trainer), from/to (class date), comments_only=1.
 // JSON for the card's table; .csv / .pdf for the downloads.
-const { trainerReviews, summarizeTrainerReviews } = require('../lib/sessionFeedback');
+// by_class=1 splits each trainer's reviews into a section per class they taught; session_id = one
+// class; training = one training (label) - Keeley, 2026-12-11: "export trainer reviews by class".
+const { trainerReviews, summarizeTrainerReviews, summarizeReviewsByClass } = require('../lib/sessionFeedback');
 
 // submitted_at is stored as zoneless UTC text - show the Eastern calendar date it was left on.
 function submittedOn(v) {
@@ -208,13 +210,25 @@ function submittedOn(v) {
 }
 
 function reviewFilters(q) {
-  return { trainerId: q.trainer_id || '', from: q.from || '', to: q.to || '', commentsOnly: q.comments_only === '1' };
+  return {
+    trainerId: q.trainer_id || '',
+    from: q.from || '',
+    to: q.to || '',
+    sessionId: q.session_id || '',
+    training: q.training || '',
+    commentsOnly: q.comments_only === '1',
+    byClass: q.by_class === '1' || Boolean(q.session_id),
+  };
 }
 
-function reviewPeriod({ from, to }) {
-  if (!from && !to) return 'All dates';
-  return `Class dates: ${from ? usDate(from) : 'any'} to ${to ? usDate(to) : 'any'}`;
+function reviewPeriod({ from, to, sessionId, training }) {
+  if (sessionId) return 'Every review trainees left for this class';
+  const dates = (!from && !to) ? 'All dates' : `Class dates: ${from ? usDate(from) : 'any'} to ${to ? usDate(to) : 'any'}`;
+  return training ? `${training}  ·  ${dates}` : dates;
 }
+
+// "OSHA 10 - Honeycutt - 12/05/2026", for a class's heading and a one-class file name.
+const classLabel = (c) => [c.training_type_label, c.client_name, usDate(c.session_date)].filter(Boolean).join(' - ');
 
 const stars = (v) => (v === null || v === undefined ? '' : `${Number(v).toFixed(v % 1 ? 1 : 0)} / 5`);
 const avgText = (v) => (v === null ? '—' : v.toFixed(2));
@@ -228,7 +242,8 @@ router.get('/trainer-reviews.:format(csv|pdf)', async (req, res) => {
   const rows = await trainerReviews(filters);
   const groups = summarizeTrainerReviews(rows);
   const oneTrainer = filters.trainerId ? (groups[0]?.trainer_name || 'Trainer') : '';
-  const title = oneTrainer ? `${oneTrainer} - Trainer Reviews` : 'Trainer Reviews';
+  const oneClass = filters.sessionId && rows[0] ? classLabel(rows[0]) : '';
+  const title = [oneTrainer, oneClass, filters.byClass && !oneClass ? 'Trainer Reviews by Class' : 'Trainer Reviews'].filter(Boolean).join(' - ');
   const period = reviewPeriod(filters);
   logActivity({
     actor: req.user, action: 'report_downloaded', entityType: 'report', entityLabel: title,
@@ -274,11 +289,38 @@ router.get('/trainer-reviews.:format(csv|pdf)', async (req, res) => {
     { key: 'effectiveness', label: 'Training', weight: 0.6 },
     { key: 'comment', label: 'Comment', weight: 4 },
   ];
+  const totals = (g) => `Avg trainer rating ${avgText(g.avg_rating)}  ·  Avg training rating ${avgText(g.avg_effectiveness)}  ·  ${g.comment_count} comment(s)`;
   if (!groups.length) drawTable(ctx, columns, [], { emptyText: 'No reviews match these filters.' });
+  if (filters.byClass) {
+    // A section per class each trainer taught; the class is in the heading, so the table drops
+    // the date/training/client columns and shows when each review was left instead.
+    const classColumns = [
+      { key: 'rating', label: 'Trainer', weight: 0.6, bold: true },
+      { key: 'effectiveness', label: 'Training', weight: 0.6 },
+      { key: 'comment', label: 'Comment', weight: 6 },
+      { key: 'submitted', label: 'Submitted', weight: 0.85 },
+    ];
+    for (const g of groups) {
+      for (const c of summarizeReviewsByClass(g.rows)) {
+        // One class (the class page's export): the class is already the title, so each
+        // section is just the trainer.
+        let heading = `${g.trainer_name}  ·  ${classLabel(c)}`;
+        if (oneClass) heading = g.trainer_name;
+        else if (oneTrainer) heading = classLabel(c);
+        drawSectionHeading(ctx, heading, `${c.count} review(s)  ·  ${totals(c)}`);
+        drawTable(ctx, classColumns, c.rows.map((r) => ({
+          rating: stars(r.trainer_rating),
+          effectiveness: stars(r.effectiveness_rating),
+          comment: r.comment || '',
+          submitted: submittedOn(r.submitted_at),
+        })));
+      }
+    }
+    return finishReport(ctx, title);
+  }
   for (const g of groups) {
     if (!oneTrainer) {
-      drawSectionHeading(ctx, g.trainer_name,
-        `${g.count} review(s) over ${g.classes} class(es)  ·  Avg trainer rating ${avgText(g.avg_rating)}  ·  Avg training rating ${avgText(g.avg_effectiveness)}  ·  ${g.comment_count} comment(s)`);
+      drawSectionHeading(ctx, g.trainer_name, `${g.count} review(s) over ${g.classes} class(es)  ·  ${totals(g)}`);
     }
     drawTable(ctx, columns, g.rows.map((r) => ({
       date: usDate(r.session_date),

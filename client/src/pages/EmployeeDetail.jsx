@@ -186,6 +186,8 @@ function TrainerRatingSummary({ summary, employeeId }) {
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 12 }}>
         <a className="btn btn-secondary" href={trainerReviewsHref('pdf', { trainerId: employeeId })} download>Download all reviews (PDF)</a>
         <a className="btn btn-secondary" href={trainerReviewsHref('csv', { trainerId: employeeId })} download>CSV</a>
+        {/* A section per class they taught (Keeley, 2026-12-11). */}
+        <a className="btn btn-secondary" href={trainerReviewsHref('pdf', { trainerId: employeeId, byClass: true })} download>Reviews by class (PDF)</a>
       </div>
     </div>
   );
