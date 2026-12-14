@@ -3,9 +3,8 @@ import { useParams, useNavigate } from 'react-router-dom';
 import { api } from '../api';
 import { useIsAdmin } from '../authContext.jsx';
 import LoadingState from '../components/LoadingState.jsx';
-
-const REQUIREMENT_OPTIONS = ['Required', 'Not Required', 'Optional', 'Not Applicable'];
-const EXPIRATION_OPTIONS = ['None', '1 Year', '2 Years', '3 Years', '4 Years', '5 Years'];
+import ClientRequirements from '../components/ClientRequirements.jsx';
+import BackButton from '../components/BackButton.jsx';
 
 // At-a-glance summary (Keeley's request) - links out to the existing Dashboard drilldown/Action
 // Required page rather than re-rendering their numbers here, so this stays the one place those
@@ -50,75 +49,6 @@ function ClientSummaryStrip({ clientId }) {
         )}
       </div>
     </div>
-  );
-}
-
-function RequirementRow({ clientId, row, onSaved, isAdmin }) {
-  const [requirementStatus, setRequirementStatus] = useState(row.requirement_status);
-  const [expirationUnit, setExpirationUnit] = useState(row.client_expiration_unit || '');
-  const [notes, setNotes] = useState(row.client_notes || '');
-  const [dirty, setDirty] = useState(false);
-  const [saving, setSaving] = useState(false);
-
-  const markDirty = (setter) => (value) => { setter(value); setDirty(true); };
-
-  const save = async () => {
-    setSaving(true);
-    try {
-      await api.setClientRequirement(clientId, row.training_id, {
-        requirement_status: requirementStatus,
-        client_expiration_unit: expirationUnit || null,
-        client_notes: notes || null,
-        // effective_date intentionally omitted - the backend defaults it to today.
-        // Rule 9: records completed before this date keep whatever they already had.
-      });
-      setDirty(false);
-      onSaved();
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  if (!isAdmin) {
-    return (
-      <tr>
-        <td>{row.training_id}</td>
-        <td>{row.master_training_name}</td>
-        <td>{requirementStatus}</td>
-        <td>
-          {expirationUnit || `Master Default (${row.master_default_expiration})`}
-          {' '}
-          <span className="badge badge-notapplicable" style={{ marginLeft: 4 }}>{row.expiration_source}</span>
-        </td>
-        <td>{notes || '—'}</td>
-      </tr>
-    );
-  }
-
-  return (
-    <tr>
-      <td>{row.training_id}</td>
-      <td>{row.master_training_name}</td>
-      <td>
-        <select value={requirementStatus} onChange={(e) => markDirty(setRequirementStatus)(e.target.value)}>
-          {REQUIREMENT_OPTIONS.map((o) => <option key={o} value={o}>{o}</option>)}
-        </select>
-      </td>
-      <td>
-        <select value={expirationUnit} onChange={(e) => markDirty(setExpirationUnit)(e.target.value)}>
-          <option value="">Master Default ({row.master_default_expiration})</option>
-          {EXPIRATION_OPTIONS.map((o) => <option key={o} value={o}>{o}</option>)}
-        </select>
-        {' '}
-        <span className="badge badge-notapplicable" style={{ marginLeft: 4 }}>{row.expiration_source}</span>
-      </td>
-      <td>
-        <input type="text" placeholder="Client notes" value={notes} onChange={(e) => markDirty(setNotes)(e.target.value)} />
-      </td>
-      <td>
-        <button disabled={!dirty || saving} onClick={save}>{saving ? 'Saving...' : 'Save'}</button>
-      </td>
-    </tr>
   );
 }
 
@@ -425,7 +355,7 @@ export default function ClientDetail() {
         </div>
         <div className="page-header-actions">
           <button className="secondary" onClick={() => navigate(`/sessions?client_id=${clientId}`)}>Training Sessions</button>
-          <button className="secondary" onClick={() => navigate('/clients')}>&larr; All Clients</button>
+          <BackButton className="secondary" fallback="/clients" fallbackLabel="All Clients" />
         </div>
       </div>
 
@@ -435,28 +365,7 @@ export default function ClientDetail() {
 
       <CertificateEmails client={client} onSaved={loadClient} />
 
-      <div className="card">
-        <h2>Training Requirements</h2>
-        <div className="table-scroll">
-          <table>
-            <thead>
-              <tr>
-                <th>Training ID</th>
-                <th>Master Training</th>
-                <th>Requirement</th>
-                <th>Expiration</th>
-                <th>Client Notes</th>
-                {isAdmin && <th></th>}
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((row) => (
-                <RequirementRow key={row.training_id} clientId={clientId} row={row} isAdmin={isAdmin} onSaved={loadRequirements} />
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </div>
+      <ClientRequirements clientId={clientId} rows={rows} isAdmin={isAdmin} onSaved={loadRequirements} />
 
       {isAdmin && <DangerZone client={client} onDeactivated={loadClient} />}
     </div>

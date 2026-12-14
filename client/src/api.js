@@ -138,6 +138,7 @@ export const api = {
 
   // Training Requirements (Client Settings)
   getClientRequirements: (clientId) => request(`/training-requirements/client/${clientId}`),
+  getRequirementSuggestions: (clientId) => request(`/training-requirements/client/${clientId}/suggestions`),
   setClientRequirement: (clientId, trainingId, data) =>
     request(`/training-requirements/client/${clientId}/training/${trainingId}`, { method: 'PUT', body: JSON.stringify(data) }),
 
@@ -235,6 +236,11 @@ export const api = {
   getExpiringReport: (params = {}) => {
     const qs = new URLSearchParams(Object.fromEntries(Object.entries(params).filter(([, v]) => v))).toString();
     return request(`/reports/expiring${qs ? `?${qs}` : ''}`);
+  },
+  // Training Gaps: Required trainings employees are missing (2026-12-14)
+  getGapsReport: (params = {}) => {
+    const qs = new URLSearchParams(Object.fromEntries(Object.entries(params).filter(([, v]) => v))).toString();
+    return request(`/reports/gaps${qs ? `?${qs}` : ''}`);
   },
   logReportDownload: (report_name, details) => request('/reports/log-download', { method: 'POST', body: JSON.stringify({ report_name, details }) }),
 

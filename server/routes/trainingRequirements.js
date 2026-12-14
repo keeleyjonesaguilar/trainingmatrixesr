@@ -37,6 +37,14 @@ router.get('/client/:clientId', async (req, res) => {
   res.json(rows);
 });
 
+// "Suggest from training history" on the client's Training Requirements (Keeley, 2026-12-14):
+// each training the client's active employees have completed, with how many have it, so the
+// office can tick the common ones as Required in one go (no client had any set). Read-only.
+router.get('/client/:clientId/suggestions', async (req, res) => {
+  const { requirementSuggestions } = require('../lib/trainingGaps'); // eslint-disable-line global-require
+  res.json(await requirementSuggestions(req.params.clientId));
+});
+
 // Upsert a client's override for one training. Overrides apply only to this client - the
 // Master Trainings table and other clients' requirements are never touched (spec section 19).
 router.put('/client/:clientId/training/:trainingId', requireAdmin, async (req, res) => {

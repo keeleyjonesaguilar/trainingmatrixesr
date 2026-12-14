@@ -8,6 +8,7 @@ import LoadingState from '../components/LoadingState.jsx';
 import { useSortableRows } from '../lib/useSortableRows';
 import { courseDays, resizeDays } from '../lib/courseDays';
 import { courseDayDecks } from '../lib/courseDecks';
+import BackButton from '../components/BackButton.jsx';
 
 // The PowerPoints picked for one day of a multi-day course, in the order they're taught: add from
 // the Content page's decks, move up/down, remove (2026-11-06).
@@ -551,7 +552,7 @@ export default function TrainingTypeDetail() {
 
   return (
     <div>
-      <Link to="/training-types" style={{ fontSize: 13, color: 'var(--color-text-muted)' }}>← All Training Types</Link>
+      <BackButton fallback="/training-types" fallbackLabel="All Training Types" style={{ fontSize: 13, color: 'var(--color-text-muted)' }} />
       <h1 style={{ marginTop: 8 }}>{training.training_id} — {training.training_name}</h1>
 
       <div className="layout-2col">

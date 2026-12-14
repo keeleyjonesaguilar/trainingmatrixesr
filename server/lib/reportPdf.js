@@ -15,7 +15,7 @@ const MUTED = '#62676f';
 const RED = '#b42318';
 const INK = '#1a1d21';
 
-const STATUS_COLORS = { Current: GREEN, 'No Expiration': GREEN, 'Expiring Soon': GOLD_INK, Expired: RED, Issued: GREEN, 'Not on file': RED };
+const STATUS_COLORS = { Current: GREEN, 'No Expiration': GREEN, 'Expiring Soon': GOLD_INK, Expired: RED, Missing: RED, 'No date on file': GOLD_INK, Issued: GREEN, 'Not on file': RED };
 
 function usDate(d) {
   const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(d || '');

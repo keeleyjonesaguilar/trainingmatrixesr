@@ -5,6 +5,7 @@ import { useIsAdmin } from '../authContext.jsx';
 import StatusBadge from '../components/StatusBadge.jsx';
 import { useSortableRows } from '../lib/useSortableRows';
 import { EASTERN_TZ, parseTimestamp } from '../lib/dates.js';
+import BackButton from '../components/BackButton.jsx';
 
 function formatDate(d) {
   if (!d) return '';
@@ -142,7 +143,7 @@ export default function ActionRequired() {
 
   return (
     <div>
-      <Link to="/" style={{ fontSize: 13, color: 'var(--color-text-muted)' }}>← Back to Dashboard</Link>
+      <BackButton fallback="/" fallbackLabel="Dashboard" style={{ fontSize: 13, color: 'var(--color-text-muted)' }} />
       <div className="page-header" style={{ marginTop: 8 }}>
         <div>
           <h1>Action Required — {client.client_name}</h1>

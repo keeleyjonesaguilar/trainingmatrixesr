@@ -416,4 +416,88 @@ router.get('/expiring.:format(csv|pdf)', async (req, res) => {
   return finishReport(ctx, title);
 });
 
+// Training Gaps (Keeley, 2026-12-14) - lib/trainingGaps.js. Query: client_id, training_id,
+// type (all/missing/expired). Built on each client's Required trainings.
+const { gapFilters, trainingGaps } = require('../lib/trainingGaps');
+
+router.get('/gaps', async (req, res) => {
+  res.json(await trainingGaps(gapFilters(req.query)));
+});
+
+router.get('/gaps.:format(csv|pdf)', async (req, res) => {
+  const f = gapFilters(req.query);
+  const data = await trainingGaps(f);
+  const { gaps } = data;
+  const clientName = f.clientId ? (data.clients[0]?.client_name || data.clients_without_requirements[0]?.client_name || '') : '';
+  const training = f.trainingId ? (await dbAll('SELECT training_id, training_name FROM master_trainings WHERE training_id = ?', [f.trainingId]))[0] : null;
+  const reportName = 'Training Gaps';
+  const title = clientName ? `${clientName} - ${reportName}` : reportName;
+  const description = [
+    clientName ? `Client: ${clientName}` : 'All clients',
+    training && `Training: ${training.training_id} - ${training.training_name}`,
+    { all: 'Missing, expired, and no date on file', missing: 'Missing only', expired: 'Expired only' }[f.type],
+  ].filter(Boolean).join('  ·  ');
+  logActivity({
+    actor: req.user, action: 'report_downloaded', entityType: 'report', entityLabel: title,
+    details: `${req.params.format.toUpperCase()} · ${gaps.length} gap(s) · ${description}`, req,
+  });
+  const fileBase = `${safeFilePart(title)} - ${easternToday()}`;
+
+  if (req.params.format === 'csv') {
+    const escape = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+    const header = ['Employee', 'Client', 'Required Training', 'Gap', 'Last Completed', 'Expired On'];
+    const lines = gaps.map((g) => [
+      g.full_name, g.client_name, `${g.training_id} - ${g.training_name}`, g.gap, usDate(g.last_completed), usDate(g.expired_on),
+    ].map(escape).join(','));
+    sendAs(res, `${fileBase}.csv`, 'text/csv; charset=utf-8');
+    return res.send(`﻿${[header.map(escape).join(','), ...lines].join('\r\n')}`);
+  }
+
+  sendAs(res, `${fileBase}.pdf`, 'application/pdf');
+  const ctx = startReport(res, {
+    label: 'Training Gaps', title, landscape: true,
+    subLines: [description, 'Trainings each client has marked Required that an active employee has no current completion of. A training retaken and current again is not a gap.'],
+  });
+  const clientsWithReqs = data.clients;
+  const people = clientsWithReqs.reduce((n, c) => n + c.employees, 0);
+  const complete = clientsWithReqs.reduce((n, c) => n + c.employees_complete, 0);
+  drawTiles(ctx, [
+    ['Gaps', gaps.length, RED],
+    ['Employees with gaps', new Set(gaps.map((g) => g.employee_id)).size, GOLD_INK],
+    ['Fully up to date', `${complete} of ${people}`, GREEN],
+  ]);
+  const columns = [
+    { key: 'employee', label: 'Employee', weight: 1.7, bold: true },
+    { key: 'training', label: 'Required Training', weight: 2.8 },
+    { key: 'status', label: 'Gap', weight: 1.1 }, // 'status' key = colored cell (lib/reportPdf.js)
+    { key: 'completed', label: 'Last Completed', weight: 1 },
+    { key: 'expired', label: 'Expired On', weight: 1 },
+  ];
+  const toRow = (g) => ({
+    employee: g.full_name, training: `${g.training_id} - ${g.training_name}`, status: g.gap,
+    completed: usDate(g.last_completed) || '—', expired: usDate(g.expired_on) || '—',
+  });
+  if (!clientsWithReqs.length) {
+    drawTable(ctx, columns, [], { emptyText: 'No Required trainings are set for this client yet - set them on the client page under Training Requirements.' });
+  } else if (!gaps.length) {
+    drawTable(ctx, columns, [], { emptyText: 'No gaps - everyone is up to date on their required trainings.' });
+  } else {
+    const byClient = new Map();
+    for (const g of gaps) {
+      if (!byClient.has(g.client_id)) byClient.set(g.client_id, []);
+      byClient.get(g.client_id).push(g);
+    }
+    for (const c of clientsWithReqs) {
+      const list = byClient.get(c.client_id);
+      if (!list) continue; // eslint-disable-line no-continue
+      if (!f.clientId) {
+        drawSectionHeading(ctx, c.client_name,
+          `${c.required} required training(s)  ·  ${c.employees_complete} of ${c.employees} employee(s) fully up to date  ·  ${c.missing} missing, ${c.expired} expired${c.no_date ? `, ${c.no_date} no date` : ''}`);
+      }
+      drawTable(ctx, columns, list.map(toRow));
+    }
+  }
+  return finishReport(ctx, title);
+});
+
 module.exports = router;

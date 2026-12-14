@@ -23,10 +23,11 @@ function expiringFilters(q = {}) {
   };
 }
 
-// "Expires in 12 days" / "Expires today" / "Expired 45 days ago" / "Expired 5 months ago" /
+// "Expires in 12 days" / "Expired today" / "Expired 45 days ago" / "Expired 5 months ago" /
 // "Expired 2 years ago" - days only while it's recent enough for days to mean something.
 function whenText(daysLeft) {
-  if (daysLeft === 0) return 'Expires today';
+  // Expired ON its expiration date, same as the matrix (statusEngine: today >= expiration).
+  if (daysLeft === 0) return 'Expired today';
   const plural = (n, unit) => `${n} ${unit}${n === 1 ? '' : 's'}`;
   if (daysLeft > 0) return `Expires in ${plural(daysLeft, 'day')}`;
   const ago = -daysLeft;
@@ -65,7 +66,7 @@ async function expiringTrainings(filters) {
   for (const r of rows) {
     const exp = String(r.expiration_date).slice(0, 10);
     const daysLeft = dayNumber(exp) - todayN;
-    const expired = daysLeft < 0;
+    const expired = daysLeft <= 0;
     if (expired) {
       if (show === 'expiring' || r.ignored) continue; // eslint-disable-line no-continue
       if (expiredWithin && -daysLeft > expiredWithin) continue; // eslint-disable-line no-continue
@@ -91,8 +92,8 @@ async function expiringTrainings(filters) {
   // Client A-Z; within a client, what's about to expire first (soonest at the top), then what
   // has expired (most recent first, so years-old ones sink to the bottom); then name.
   out.sort((a, b) => a.client_name.localeCompare(b.client_name)
-    || (a.days_left < 0) - (b.days_left < 0)
-    || (a.days_left >= 0 ? a.days_left - b.days_left : b.days_left - a.days_left)
+    || (a.days_left <= 0) - (b.days_left <= 0)
+    || (a.days_left > 0 ? a.days_left - b.days_left : b.days_left - a.days_left)
     || a.full_name.localeCompare(b.full_name));
   return { today, rows: out };
 }

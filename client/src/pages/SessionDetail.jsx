@@ -21,6 +21,7 @@ import FitTestFields, {
 } from '../components/FitTestFields.jsx';
 import { EmailEmployeesModal, EmailCompanyModal } from '../components/EmailCertificatesModal.jsx';
 
+import BackButton from '../components/BackButton.jsx';
 const FEEDBACK_LABEL_FIELDS = [
   { key: 'could_ask_questions_label', label: 'Could ask questions (Yes/No)' },
   { key: 'understood_material_label', label: 'Understood material (Yes/No)' },
@@ -1219,9 +1220,7 @@ Their certificate and the training record it added to their employee file will b
 
   return (
     <div>
-      <Link to="/sessions" style={{ fontSize: 13, color: 'var(--color-text-muted)' }}>
-        ← All sessions
-      </Link>
+      <BackButton fallback="/sessions" fallbackLabel="All sessions" style={{ fontSize: 13, color: 'var(--color-text-muted)' }} />
       <h1 className="page-title" style={{ marginTop: 8 }}>
         {session.multi_training_day ? 'Multi Training Day' : (
           <>

@@ -7,6 +7,8 @@ import TrainingsByClassReport from '../components/TrainingsByClassReport.jsx';
 import FollowUpsReport from '../components/FollowUpsReport.jsx';
 import TrainerReviewsReport from '../components/TrainerReviewsReport.jsx';
 import ExpiringReport from '../components/ExpiringReport.jsx';
+import GapsReport from '../components/GapsReport.jsx';
+import BackButton from '../components/BackButton.jsx';
 import { matchesSearch } from '../lib/search.js';
 import { downloadCsv, reportFileName } from '../lib/csv';
 import { downloadReportPdf } from '../lib/reportPdf';
@@ -286,6 +288,10 @@ const REPORT_GROUPS = [
         blurb: 'Who needs retraining: trainings expiring in the next 30-180 days and ones already expired, by client. Retaken trainings are left out.',
       },
       {
+        key: 'gaps', name: 'Training Gaps', element: <GapsReport />,
+        blurb: 'Employees missing, or out of date on, the trainings their client has marked Required - with a by-client summary.',
+      },
+      {
         key: 'completed', name: 'Completed Trainings', element: <CompletedTrainings />,
         blurb: 'Every training employees have completed - filter by client, employee, training or status, with certificates.',
       },
@@ -348,7 +354,7 @@ export default function Reports() {
   if (!r) return <Navigate to="/reports" replace />;
   return (
     <div>
-      <Link to="/reports" style={{ display: 'inline-block', marginBottom: 8, fontSize: 13 }}>← All reports</Link>
+      <BackButton fallback="/reports" fallbackLabel="All reports" style={{ display: 'inline-block', marginBottom: 8, fontSize: 13 }} />
       {r.element}
     </div>
   );

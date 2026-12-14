@@ -9,6 +9,7 @@ import ScanInbox from '../components/ScanInbox.jsx';
 import { trainerReviewsHref } from '../components/TrainerReviewsReport.jsx';
 import { easternToday, formatEasternDate } from '../lib/dates.js';
 import { displayFirstLast, nameParts } from '../lib/names.js';
+import BackButton from '../components/BackButton.jsx';
 
 // Live-formats a phone number as (xxx) xxx-xxxx while typing. This is the standard US format
 // Keeley wants - Employee Phone Number is now how employees are tracked/identified.
@@ -638,7 +639,7 @@ export default function EmployeeDetail() {
           <h1>{employee.full_name} {employee.employee_number ? `(${employee.employee_number})` : ''}</h1>
         </div>
         <div className="page-header-actions">
-          <button className="secondary" onClick={() => navigate('/matrix')}>Back to Employees</button>
+          <BackButton className="secondary" fallback="/matrix" fallbackLabel="All Employees" />
           {/* Their training record as a file (Keeley's request, 2026-10-12) - server/lib/employeeTrainingExport.js. */}
           <a className="btn btn-secondary" href={`/api/employees/${employee.employee_id}/training-record.pdf`} download>Export PDF</a>
           <a className="btn btn-secondary" href={`/api/employees/${employee.employee_id}/training-record.csv`} download>Export CSV</a>

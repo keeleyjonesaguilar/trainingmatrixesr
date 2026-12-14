@@ -7,6 +7,7 @@ import { TrainingMultiSearchSelect } from '../components/TrainingSearchSelect.js
 import { formatEasternDateTime } from '../lib/dates';
 import { fileSize } from './Content.jsx';
 import { useSlidePictures } from '../lib/slidePictures';
+import BackButton from '../components/BackButton.jsx';
 
 // One PowerPoint on the Content page (Keeley's "Training matrix features 11.6", 2026-11-06): its
 // slides as cards to put in order (drag, or the arrows), hide from the slideshow, give a
@@ -353,7 +354,7 @@ export default function ContentDeck() {
 
   return (
     <div className="deck-page">
-      <p style={{ margin: '0 0 8px' }}><Link to="/content">← Content</Link></p>
+      <p style={{ margin: '0 0 8px' }}><BackButton fallback="/content" fallbackLabel="Content" /></p>
       <div className="page-header">
         <div style={{ minWidth: 0 }}>
           {editingName ? (
