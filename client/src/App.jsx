@@ -129,6 +129,7 @@ export default function App() {
               {/* Super Admin only (Keeley's request, 2026-10-23) - anyone else typing the address lands on the Dashboard. */}
               <Route path="/import" element={superOnly(<Import />)} />
               <Route path="/reports" element={<Reports />} />
+              <Route path="/reports/:report" element={<Reports />} />
               <Route path="/admin/users" element={superOnly(<AdminUsers currentUsername={username} />)} />
               <Route path="/requests" element={superOnly(<Requests />)} />
               <Route path="/account" element={<Account username={username} />} />

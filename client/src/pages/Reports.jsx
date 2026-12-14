@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
+import { Link, Navigate, useLocation, useParams, useSearchParams } from 'react-router-dom';
 import { api } from '../api';
 import LiveSearchInput from '../components/LiveSearchInput.jsx';
 import PhoneFilters from '../components/PhoneFilters.jsx';
 import TrainingsByClassReport from '../components/TrainingsByClassReport.jsx';
 import FollowUpsReport from '../components/FollowUpsReport.jsx';
 import TrainerReviewsReport from '../components/TrainerReviewsReport.jsx';
+import ExpiringReport from '../components/ExpiringReport.jsx';
 import { matchesSearch } from '../lib/search.js';
 import { downloadCsv, reportFileName } from '../lib/csv';
 import { downloadReportPdf } from '../lib/reportPdf';
@@ -45,7 +46,7 @@ function statusBadgeClass(status) {
   }
 }
 
-export default function Reports() {
+function CompletedTrainings() {
   const [searchParams, setSearchParams] = useSearchParams();
   const [clients, setClients] = useState([]);
   const [masterTrainings, setMasterTrainings] = useState([]);
@@ -77,10 +78,13 @@ export default function Reports() {
 
   // replace: true - filter changes shouldn't pile up separate browser-back-button stops,
   // same fix applied to Matrix.jsx after Keeley reported the back button misbehaving there.
+  // Builds on the address bar as it is right now, so two quick filter changes don't undo each other.
   const updateParam = (key, value) => {
-    const next = new URLSearchParams(searchParams);
-    if (value) next.set(key, value); else next.delete(key);
-    setSearchParams(next, { replace: true });
+    setSearchParams(() => {
+      const next = new URLSearchParams(window.location.search); // the router's copy can be a render behind
+      if (value) next.set(key, value); else next.delete(key);
+      return next;
+    }, { replace: true });
   };
 
   const toggleSort = (field) => {
@@ -155,7 +159,7 @@ export default function Reports() {
     <div>
       <div className="page-header">
         <div>
-          <h1>Reports</h1>
+          <h1>Completed Trainings</h1>
           <p className="page-subtitle">Every training an employee has actually completed, across all clients. Filter down as needed and export to CSV or PDF.</p>
         </div>
         {sortedRows && sortedRows.length > 0 && (
@@ -177,11 +181,6 @@ export default function Reports() {
         )}
       </div>
       {error && <div className="error-banner">{error}</div>}
-
-      {/* Both follow the Client filter below (blank = all clients). */}
-      <FollowUpsReport clientId={clientId} clientName={clients.find((c) => c.client_id === clientId)?.client_name || ''} />
-      <TrainingsByClassReport clientId={clientId} clientName={clients.find((c) => c.client_id === clientId)?.client_name || ''} />
-      <TrainerReviewsReport />
 
       <PhoneFilters active={[clientId, trainingId, status].filter(Boolean).length}>
       <div className="filter-bar">
@@ -248,6 +247,109 @@ export default function Reports() {
           {!rows && <div className="empty-state">Loading...</div>}
         </div>
       </div>
+    </div>
+  );
+}
+
+// Follow-ups and Trainings by Class follow a client picker (blank = all clients) - on the old
+// one-page Reports they shared the Completed Trainings table's Client filter.
+function ClientPickedReport({ Report }) {
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [clients, setClients] = useState([]);
+  const clientId = searchParams.get('client_id') || '';
+  useEffect(() => { api.listClients().then(setClients).catch(() => {}); }, []);
+  return (
+    <>
+      <div className="filter-bar">
+        <div className="field-row">
+          <label>Client</label>
+          <select value={clientId} onChange={(e) => setSearchParams(e.target.value ? { client_id: e.target.value } : {}, { replace: true })}>
+            <option value="">All Clients</option>
+            {clients.map((c) => <option key={c.client_id} value={c.client_id}>{c.client_name}</option>)}
+          </select>
+        </div>
+      </div>
+      <Report clientId={clientId} clientName={clients.find((c) => c.client_id === clientId)?.client_name || ''} />
+    </>
+  );
+}
+
+// The Reports menu (Keeley, 2026-12-11: "our report page is very limited and not extremely
+// useful") - every report is a tile here and opens on its own screen at /reports/<key>, instead of
+// all of them stacked on one page with Completed Trainings at the bottom.
+const REPORT_GROUPS = [
+  {
+    title: 'Clients & Employees',
+    reports: [
+      {
+        key: 'expiring', name: 'Expiring & Expired Trainings', element: <ExpiringReport />,
+        blurb: 'Who needs retraining: trainings expiring in the next 30-180 days and ones already expired, by client. Retaken trainings are left out.',
+      },
+      {
+        key: 'completed', name: 'Completed Trainings', element: <CompletedTrainings />,
+        blurb: 'Every training employees have completed - filter by client, employee, training or status, with certificates.',
+      },
+      {
+        key: 'trainings-by-class', name: 'Trainings by Class', element: <ClientPickedReport Report={TrainingsByClassReport} />,
+        blurb: 'Each class held between two dates with its trainees and whether their certificate is on file - the monthly client report.',
+      },
+    ],
+  },
+  {
+    title: 'Classes & Trainers',
+    reports: [
+      {
+        key: 'trainer-reviews', name: 'Trainer Reviews', element: <TrainerReviewsReport />,
+        blurb: 'Every rating and comment trainees left for each trainer, by trainer or by the class they taught.',
+      },
+      {
+        key: 'follow-ups', name: 'Follow-ups', element: <ClientPickedReport Report={FollowUpsReport} />,
+        blurb: 'Trainee notes on the training material and notes trainers left when closing out a class.',
+      },
+    ],
+  },
+];
+const REPORTS = Object.fromEntries(REPORT_GROUPS.flatMap((g) => g.reports).map((r) => [r.key, r]));
+
+function ReportsMenu() {
+  return (
+    <div>
+      <div className="page-header">
+        <div>
+          <h1>Reports</h1>
+          <p className="page-subtitle">Pick a report. Each one has its own filters and downloads as a PDF or CSV.</p>
+        </div>
+      </div>
+      {REPORT_GROUPS.map((g) => (
+        <section key={g.title} style={{ marginBottom: 24 }}>
+          <h2 style={{ fontSize: 15, margin: '0 0 10px' }}>{g.title}</h2>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))', gap: 12 }}>
+            {g.reports.map((r) => (
+              <Link key={r.key} to={`/reports/${r.key}`} className="card" style={{ margin: 0, display: 'block', textDecoration: 'none', color: 'inherit', borderTop: '3px solid var(--esr-green, #026754)' }}>
+                <div style={{ fontWeight: 600, fontSize: 15, color: 'var(--esr-green, #026754)', marginBottom: 6 }}>{r.name}</div>
+                <div className="page-subtitle" style={{ margin: 0, fontSize: 13 }}>{r.blurb}</div>
+              </Link>
+            ))}
+          </div>
+        </section>
+      ))}
+    </div>
+  );
+}
+
+export default function Reports() {
+  const { report } = useParams();
+  const location = useLocation();
+  // Old links (e.g. the client page's "Generate Report" -> /reports?client_id=...) meant the
+  // Completed Trainings table, which used to be the whole page.
+  if (!report && location.search) return <Navigate to={`/reports/completed${location.search}`} replace />;
+  if (!report) return <ReportsMenu />;
+  const r = REPORTS[report];
+  if (!r) return <Navigate to="/reports" replace />;
+  return (
+    <div>
+      <Link to="/reports" style={{ display: 'inline-block', marginBottom: 8, fontSize: 13 }}>← All reports</Link>
+      {r.element}
     </div>
   );
 }

@@ -334,4 +334,86 @@ router.get('/trainer-reviews.:format(csv|pdf)', async (req, res) => {
   finishReport(ctx, title);
 });
 
+// Expiring & Expired (Keeley, 2026-12-11) - lib/expiringReport.js. Query: client_id,
+// training_id, days (30/60/90/180 ahead), show (both/expiring/expired), expired_within (90/365).
+const { expiringFilters, expiringTrainings } = require('../lib/expiringReport');
+
+function expiringDescription(f, clientName, trainingLabel) {
+  const what = { both: `Expiring in the next ${f.days} days, and expired`, expiring: `Expiring in the next ${f.days} days`, expired: 'Expired' }[f.show];
+  const since = f.show !== 'expiring' ? { 90: ' (expired in the last 90 days)', 365: ' (expired in the last year)' }[f.expiredWithin] || '' : '';
+  return [clientName ? `Client: ${clientName}` : 'All clients', trainingLabel && `Training: ${trainingLabel}`, `${what}${since}`]
+    .filter(Boolean).join('  ·  ');
+}
+
+router.get('/expiring', async (req, res) => {
+  res.json(await expiringTrainings(expiringFilters(req.query)));
+});
+
+router.get('/expiring.:format(csv|pdf)', async (req, res) => {
+  const f = expiringFilters(req.query);
+  const { rows } = await expiringTrainings(f);
+  const clientName = f.clientId ? (rows[0]?.client_name || (await dbAll('SELECT client_name FROM clients WHERE client_id = ?', [f.clientId]))[0]?.client_name || '') : '';
+  const training = f.trainingId ? (await dbAll('SELECT training_id, training_name FROM master_trainings WHERE training_id = ?', [f.trainingId]))[0] : null;
+  const trainingLabel = training ? `${training.training_id} - ${training.training_name}` : '';
+  const reportName = { both: 'Expiring & Expired Trainings', expiring: 'Expiring Trainings', expired: 'Expired Trainings' }[f.show];
+  const title = clientName ? `${clientName} - ${reportName}` : reportName;
+  const description = expiringDescription(f, clientName, trainingLabel);
+  logActivity({
+    actor: req.user, action: 'report_downloaded', entityType: 'report', entityLabel: title,
+    details: `${req.params.format.toUpperCase()} · ${rows.length} row(s) · ${description}`, req,
+  });
+  const fileBase = `${safeFilePart(title)} - ${easternToday()}`;
+
+  if (req.params.format === 'csv') {
+    const escape = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+    const header = ['Employee', 'Client', 'Training', 'Status', 'Last Completed', 'Expires', 'When', 'Certificate on file'];
+    const lines = rows.map((r) => [
+      r.full_name, r.client_name, `${r.training_id} - ${r.training_name}`, r.status, usDate(r.completion_date), usDate(r.expiration_date), r.when,
+      r.has_certificate ? 'Yes' : 'No',
+    ].map(escape).join(','));
+    sendAs(res, `${fileBase}.csv`, 'text/csv; charset=utf-8');
+    return res.send(`﻿${[header.map(escape).join(','), ...lines].join('\r\n')}`);
+  }
+
+  sendAs(res, `${fileBase}.pdf`, 'application/pdf');
+  const ctx = startReport(res, {
+    label: 'Expiring & Expired', title, landscape: true,
+    subLines: [description, 'Each employee\'s most recent completion of each training. Anyone who has retaken a training is not listed. Inactive employees are left out.'],
+  });
+  const expiredCount = rows.filter((r) => r.status === 'Expired').length;
+  drawTiles(ctx, [
+    ...(f.show !== 'expired' ? [[`Expiring in ${f.days} days`, rows.length - expiredCount, GOLD_INK]] : []),
+    ...(f.show !== 'expiring' ? [['Expired', expiredCount, RED]] : []),
+    ['Employees', new Set(rows.map((r) => r.employee_id)).size, NAVY],
+  ]);
+  const columns = [
+    { key: 'employee', label: 'Employee', weight: 1.6, bold: true },
+    { key: 'training', label: 'Training', weight: 2.6 },
+    { key: 'status', label: 'Status', weight: 1 },
+    { key: 'completed', label: 'Last Completed', weight: 1 },
+    { key: 'expires', label: 'Expires', weight: 0.9 },
+    { key: 'when', label: 'When', weight: 1.3 },
+  ];
+  const toRow = (r) => ({
+    employee: r.full_name, training: `${r.training_id} - ${r.training_name}`, status: r.status,
+    completed: usDate(r.completion_date), expires: usDate(r.expiration_date), when: r.when,
+  });
+  if (!rows.length) drawTable(ctx, columns, [], { emptyText: 'Nothing expiring or expired for these filters.' });
+  else if (f.clientId) drawTable(ctx, columns, rows.map(toRow));
+  else {
+    // All clients: a section per client.
+    const byClient = new Map();
+    for (const r of rows) {
+      if (!byClient.has(r.client_name)) byClient.set(r.client_name, []);
+      byClient.get(r.client_name).push(r);
+    }
+    for (const [name, list] of byClient) {
+      const exp = list.filter((r) => r.status === 'Expired').length;
+      drawSectionHeading(ctx, name, `${list.length - exp} expiring  ·  ${exp} expired  ·  ${new Set(list.map((r) => r.employee_id)).size} employee(s)`);
+      drawTable(ctx, columns, list.map(toRow));
+    }
+  }
+  return finishReport(ctx, title);
+});
+
 module.exports = router;

@@ -231,6 +231,11 @@ export const api = {
     const qs = new URLSearchParams(Object.fromEntries(Object.entries(params).filter(([, v]) => v))).toString();
     return request(`/reports/trainer-reviews${qs ? `?${qs}` : ''}`);
   },
+  // Expiring & Expired: latest record per employee + training (2026-12-11)
+  getExpiringReport: (params = {}) => {
+    const qs = new URLSearchParams(Object.fromEntries(Object.entries(params).filter(([, v]) => v))).toString();
+    return request(`/reports/expiring${qs ? `?${qs}` : ''}`);
+  },
   logReportDownload: (report_name, details) => request('/reports/log-download', { method: 'POST', body: JSON.stringify({ report_name, details }) }),
 
   // Training Sessions (merged in from the Training Sign-In app, 2026-08-19) - admin/staff side,
