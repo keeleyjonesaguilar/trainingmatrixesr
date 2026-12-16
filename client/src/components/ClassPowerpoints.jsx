@@ -11,7 +11,11 @@ import { useIsAdmin } from '../authContext.jsx';
 // I need to be able to add or replace powerpoints from that training session"): Replace swaps one
 // of the standard PowerPoints, Add puts another after them - an uploaded file (kept with this class,
 // not on the Content page) or a deck from the Content page. Toolbox talks have no standard
-// PowerPoint, so theirs are all added here.
+// PowerPoint, so theirs are all added here. An upload can also be an old .ppt, a PDF or a picture
+// (Keeley, 2026-12-16: "a ppt or a pdf or png but not a word doc") - those download as uploaded, with
+// no QR slides.
+const FILE_NAMES = { ppt: 'Old PowerPoint (.ppt)', pdf: 'PDF', png: 'Picture', jpg: 'Picture' };
+
 export default function ClassPowerpoints({ session }) {
   const isAdmin = useIsAdmin();
   const [plan, setPlan] = useState(null);
@@ -106,6 +110,9 @@ export default function ClassPowerpoints({ session }) {
                     {[it.signIn && 'Sign-In QR slide first', it.feedback && 'Feedback QR slide last'].filter(Boolean).join(' · ')}
                   </span>
                 )}
+                {it.available && it.file_type && it.file_type !== 'pptx' && (
+                  <span className="class-ppt-qr">{FILE_NAMES[it.file_type]} – downloads as is, no QR slides</span>
+                )}
                 {it.change_id && (
                   <span className="class-ppt-tag" title={it.class_only ? 'Uploaded on this page - only this class uses it' : 'From the Content page'}>
                     {it.replaced_label ? `This class only · replaces ${it.replaced_label}` : 'Added for this class'}
@@ -169,7 +176,11 @@ function ChangeForm({ sessionId, day, replaces, replacingLabel, onCancel, onSave
   const save = async (e) => {
     e.preventDefault();
     setError('');
-    if (source === 'upload' && !file) { setError('Choose a PowerPoint (.pptx) to upload.'); return; }
+    if (source === 'upload' && !file) { setError('Choose a PowerPoint, PDF or picture to upload.'); return; }
+    if (source === 'upload' && /\.(docx?|docm|dotx?|rtf|odt)$/i.test(file.name)) {
+      setError("Word documents can't be used here. Open it in Word, choose File > Save As > PDF, and upload the PDF.");
+      return;
+    }
     if (source === 'library' && !deckId) { setError('Pick a PowerPoint.'); return; }
     setProgress(0);
     try {
@@ -178,7 +189,7 @@ function ChangeForm({ sessionId, day, replaces, replacingLabel, onCancel, onSave
         { file: source === 'upload' ? file : null, deckId: source === 'library' ? deckId : null, day, replaces },
         setProgress
       );
-      const name = source === 'upload' ? file.name.replace(/\.pptx$/i, '') : (decks.find((d) => d.deck_id === deckId) || {}).name;
+      const name = source === 'upload' ? file.name.replace(/\.[^.]+$/, '') : (decks.find((d) => d.deck_id === deckId) || {}).name;
       onSaved(nextPlan, name || 'The PowerPoint');
     } catch (err) {
       setError(err.message);
@@ -194,12 +205,12 @@ function ChangeForm({ sessionId, day, replaces, replacingLabel, onCancel, onSave
       </div>
       <label className="class-ppt-choice">
         <input type="radio" name="ppt-source" checked={source === 'upload'} onChange={() => setSource('upload')} disabled={working} />
-        Upload a PowerPoint (.pptx) - kept with this class only
+        Upload a file - PowerPoint, PDF or picture (.pptx, .ppt, .pdf, .png, .jpg) - kept with this class only
       </label>
       {source === 'upload' && (
         <input
           type="file"
-          accept=".pptx,application/vnd.openxmlformats-officedocument.presentationml.presentation"
+          accept=".pptx,.ppt,.pdf,.png,.jpg,.jpeg"
           onChange={(e) => setFile(e.target.files[0] || null)}
           disabled={working}
           style={{ margin: '2px 0 6px 24px' }}

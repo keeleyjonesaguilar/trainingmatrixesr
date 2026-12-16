@@ -17,6 +17,9 @@
 // The office can change them for one class on the session page (migration 100, 2026-12-16):
 // replace a standard PowerPoint with another, or add more. Toolbox talks have no standard one, so
 // all of theirs are added there. A replacement keeps the place (and QR slides) of the one it replaces.
+// A class upload can also be an old .ppt, a PDF or a picture (Keeley, 2026-12-16: "a ppt or a pdf or
+// png but not a word doc") - those download exactly as uploaded, with no QR slides (only a .pptx can
+// take them), so the QR slides go on the class's .pptx ones.
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
@@ -37,6 +40,21 @@ function parseJson(value) {
 function deckFilePath(relative) {
   return relative ? path.join(DATA_DIR, relative) : null;
 }
+
+// What kind of file a deck is: 'pptx' (every Content page deck), or for a class upload 'ppt', 'pdf',
+// 'png' or 'jpg'. Read from the stored file's extension.
+function fileKind(deck) {
+  const ext = path.extname((deck && deck.file_path) || '').toLowerCase().replace('.', '');
+  return ['ppt', 'pdf', 'png', 'jpg'].includes(ext) ? ext : 'pptx';
+}
+
+const FILE_TYPES = {
+  pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  ppt: 'application/vnd.ms-powerpoint',
+  pdf: 'application/pdf',
+  png: 'image/png',
+  jpg: 'image/jpeg',
+};
 
 // Whether the deck's file is on this server. A deck uploaded while testing on another computer
 // has its row in the shared database but its file only on that computer.
@@ -76,6 +94,7 @@ async function classPowerpoints(session) {
     const deck = training && training.deck_id ? decksById.get(training.deck_id) : null;
     return {
       slot: `t:${trainingId || fallbackLabel || ''}`,
+      file_type: deck ? fileKind(deck) : null,
       label: stripTrainingIdPrefix(training ? training.training_name : fallbackLabel || ''),
       training_id: trainingId || null,
       deck_id: deck ? deck.deck_id : null,
@@ -90,6 +109,7 @@ async function classPowerpoints(session) {
     const deck = decksById.get(deckId);
     return {
       slot: `d:${deck.deck_id}`,
+      file_type: fileKind(deck),
       label: deck.name,
       training_id: null,
       deck_id: deck.deck_id,
@@ -147,6 +167,7 @@ async function classPowerpoints(session) {
     const deck = decksById.get(change.deck_id);
     return {
       slot: replaced ? replaced.slot : null,
+      file_type: fileKind(deck),
       label: deck.name,
       training_id: replaced ? replaced.training_id : null,
       deck_id: deck.deck_id,
@@ -172,13 +193,14 @@ async function classPowerpoints(session) {
     });
   }
 
-  // Where the QR slides go: only on decks that can actually be downloaded.
+  // Where the QR slides go: only on .pptx decks that can actually be downloaded.
   groups.forEach((g, gi) => {
-    const ready = g.items.filter((it) => it.available);
+    const takesQr = (it) => it.available && it.file_type === 'pptx';
+    const ready = g.items.filter(takesQr);
     g.items.forEach((it, i) => {
       it.key = `${g.day || 0}-${i + 1}`; // eslint-disable-line no-param-reassign
-      it.signIn = it.available && (it.signInEach || it === ready[0]); // eslint-disable-line no-param-reassign
-      it.feedback = it.available && (g.day || gi === groups.length - 1) && it === ready[ready.length - 1]; // eslint-disable-line no-param-reassign
+      it.signIn = takesQr(it) && (it.signInEach || it === ready[0]); // eslint-disable-line no-param-reassign
+      it.feedback = takesQr(it) && (g.day || gi === groups.length - 1) && it === ready[ready.length - 1]; // eslint-disable-line no-param-reassign
       delete it.signInEach; // eslint-disable-line no-param-reassign
     });
   });
@@ -239,6 +261,15 @@ async function buildInto(res, build) {
   }
 }
 
+// A class upload that isn't a .pptx (old .ppt, PDF, picture) goes out exactly as it was uploaded.
+function sendAsIs(deck, name, res) {
+  const kind = fileKind(deck);
+  res.setHeader('Content-Type', FILE_TYPES[kind]);
+  res.setHeader('Content-Disposition', `attachment; filename="${safeFilename(name).replace(/[^\x20-\x7e]/g, '_')}.${kind}"; filename*=UTF-8''${encodeURIComponent(`${safeFilename(name)}.${kind}`)}`);
+  res.setHeader('Cache-Control', 'no-store');
+  return res.sendFile(deckFilePath(deck.file_path));
+}
+
 // Sends the class's copy of one of its decks (key from classPowerpoints) as a download.
 async function sendClassDeck(session, key, res) {
   const plan = await classPowerpoints(session);
@@ -260,6 +291,7 @@ async function sendClassDeck(session, key, res) {
     qrSlides.push({ where: 'end', kind: 'feedback', png: labeledQrPng(await feedbackQrPngBuffer(session.qr_token), 'feedback'), className: stripTrainingIdPrefix(session.training_type_label), classDate: longDate(date), language: session.language });
   }
   const name = [found.item.label, found.group.day ? `Day ${found.group.day}` : null, date].filter(Boolean).join(' - ');
+  if (fileKind(deck) !== 'pptx') return sendAsIs(deck, name, res);
   res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.presentationml.presentation');
   res.setHeader('Content-Disposition', `attachment; filename="${safeFilename(name).replace(/[^\x20-\x7e]/g, '_')}.pptx"; filename*=UTF-8''${encodeURIComponent(`${safeFilename(name)}.pptx`)}`);
   res.setHeader('Cache-Control', 'no-store');
@@ -270,6 +302,7 @@ async function sendClassDeck(session, key, res) {
 // Sends a deck as the office set it up (order, hidden slides, transitions) - no QR slides.
 async function sendPlainDeck(deck, res) {
   if (!deckFileExists(deck)) return res.status(404).json({ error: 'This PowerPoint file isn\'t on the server - upload it again.' });
+  if (fileKind(deck) !== 'pptx') return sendAsIs(deck, deck.name, res);
   if (building >= MAX_BUILDING) return res.status(503).json({ error: 'A few PowerPoints are downloading right now - please try again in a minute.' });
   res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.presentationml.presentation');
   res.setHeader('Content-Disposition', `attachment; filename="${safeFilename(deck.name).replace(/[^\x20-\x7e]/g, '_')}.pptx"; filename*=UTF-8''${encodeURIComponent(`${safeFilename(deck.name)}.pptx`)}`);
@@ -278,4 +311,4 @@ async function sendPlainDeck(deck, res) {
   return null;
 }
 
-module.exports = { classPowerpoints, classPowerpointsWithLinks, sendClassDeck, sendPlainDeck, deckFilePath, deckFileExists, ensureFilesToken };
+module.exports = { classPowerpoints, classPowerpointsWithLinks, sendClassDeck, sendPlainDeck, deckFilePath, deckFileExists, ensureFilesToken, fileKind };

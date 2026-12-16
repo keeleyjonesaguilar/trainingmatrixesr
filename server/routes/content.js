@@ -38,10 +38,35 @@ const upload = multer({
   },
 });
 
+// A class's own upload on the session page can also be an old .ppt, a PDF or a picture - never a Word
+// document (Keeley, 2026-12-16: "make it a ppt or a pdf or png but not a word doc").
+const CLASS_FILE_TYPES = ['.pptx', '.ppt', '.pdf', '.png', '.jpg', '.jpeg'];
+const classUpload = multer({
+  storage: multer.diskStorage({
+    destination: (req, file, cb) => cb(null, INCOMING_DIR),
+    filename: (req, file, cb) => cb(null, `${uuidv4()}${path.extname(file.originalname).toLowerCase()}`),
+  }),
+  limits: { fileSize: MAX_MB * 1024 * 1024, files: 1 },
+  fileFilter: (req, file, cb) => {
+    if (/\.(docx?|docm|dotx?|rtf|odt)$/i.test(file.originalname)) return cb(new DeckError('Word documents can\'t be used here. Open it in Word, choose File > Save As > PDF, and upload the PDF.'));
+    if (!CLASS_FILE_TYPES.includes(path.extname(file.originalname).toLowerCase())) return cb(new DeckError('Upload a PowerPoint (.pptx or .ppt), a PDF, or a picture (.png or .jpg).'));
+    return cb(null, true);
+  },
+});
+
+// The first bytes each kind of file starts with - so a renamed Word doc (or anything else) is caught.
+const FILE_SIGNATURES = {
+  '.pdf': { bytes: [0x25, 0x50, 0x44, 0x46], name: 'PDF' },
+  '.png': { bytes: [0x89, 0x50, 0x4e, 0x47], name: 'PNG picture' },
+  '.jpg': { bytes: [0xff, 0xd8, 0xff], name: 'JPG picture' },
+  '.jpeg': { bytes: [0xff, 0xd8, 0xff], name: 'JPG picture' },
+  '.ppt': { bytes: [0xd0, 0xcf, 0x11, 0xe0], name: 'PowerPoint (.ppt)' },
+};
+
 // multer's own errors (too big, wrong type) as a message the office can act on.
-function receiveFile(req, res) {
+function receiveFile(req, res, uploader = upload) {
   return new Promise((resolve) => {
-    upload.single('file')(req, res, (err) => {
+    uploader.single('file')(req, res, (err) => {
       if (!err) return resolve(true);
       const message = err.code === 'LIMIT_FILE_SIZE'
         ? `This PowerPoint is over ${MAX_MB >= 1024 ? `${MAX_MB / 1024} GB` : `${MAX_MB} MB`}. Compress its pictures and videos in PowerPoint (File > Compress Media / Compress Pictures) and try again.`
@@ -101,6 +126,27 @@ async function storeUpload(deckId, file) {
   const name = `${new Date().toISOString().replace(/[:.]/g, '-')}.pptx`;
   fs.renameSync(file.path, path.join(dir, name));
   return { info, relative: path.posix.join('decks', deckId, name) };
+}
+
+// A class upload: a .pptx is read like any deck; an old .ppt, PDF or picture is checked and kept
+// as it is (info null - no slides to list). Throws DeckError when it isn't what its name says.
+async function storeClassFile(deckId, file) {
+  const ext = path.extname(file.path).toLowerCase();
+  if (ext === '.pptx') return storeUpload(deckId, file);
+  const sig = FILE_SIGNATURES[ext];
+  const head = Buffer.alloc(8);
+  const fd = fs.openSync(file.path, 'r');
+  try { fs.readSync(fd, head, 0, 8, 0); } finally { fs.closeSync(fd); }
+  if (!sig || !sig.bytes.every((b, i) => head[i] === b)) {
+    fs.rm(file.path, { force: true }, () => {});
+    // A Word document saved with the old .doc format starts like an old .ppt - same message either way.
+    throw new DeckError(`This file isn't a real ${sig ? sig.name : 'PowerPoint, PDF or picture'}. Open it and save it again as a PowerPoint, PDF or PNG, then upload that.`);
+  }
+  const dir = path.join(DECKS_DIR, deckId);
+  fs.mkdirSync(dir, { recursive: true });
+  const name = `${new Date().toISOString().replace(/[:.]/g, '-')}${ext === '.jpeg' ? '.jpg' : ext}`;
+  fs.renameSync(file.path, path.join(dir, name));
+  return { info: null, relative: path.posix.join('decks', deckId, name) };
 }
 
 async function usedBy(deckId) {
@@ -432,12 +478,13 @@ function sameDay(a, b) {
 }
 
 // Add a PowerPoint to the class, or put one in place of one of its standard ones (`replaces` = that
-// one's slot). Either upload a .pptx (kept for this class only) or pick a Content page deck (deck_id).
+// one's slot). Either upload a file (kept for this class only: .pptx, or an old .ppt, PDF or picture
+// that downloads as is) or pick a Content page deck (deck_id).
 // `day` is the course day on a multi-day class.
 router.post('/sessions/:id/powerpoints', requireAdmin, async (req, res) => {
   const session = await dbGet('SELECT * FROM training_sessions WHERE session_id = ?', [req.params.id]);
   if (!session) return res.status(404).json({ error: 'Session not found.' });
-  if (!(await receiveFile(req, res))) return;
+  if (!(await receiveFile(req, res, classUpload))) return;
   const dropUpload = () => { if (req.file) fs.rm(req.file.path, { force: true }, () => {}); };
 
   const plan = await classPowerpoints(session);
@@ -463,7 +510,7 @@ router.post('/sessions/:id/powerpoints', requireAdmin, async (req, res) => {
     deckId = uuidv4();
     let stored;
     try {
-      stored = await storeUpload(deckId, req.file);
+      stored = await storeClassFile(deckId, req.file);
     } catch (err) {
       if (err instanceof DeckError) return res.status(400).json({ error: err.message });
       throw err;
@@ -471,9 +518,9 @@ router.post('/sessions/:id/powerpoints', requireAdmin, async (req, res) => {
     await dbRun(
       `INSERT INTO content_decks (deck_id, name, file_path, original_filename, file_size, slide_width, slide_height, uploaded_at, uploaded_by, session_id, updated_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, now_utc_text(), ?, ?, now_utc_text())`,
-      [deckId, deckName, stored.relative, req.file.originalname, req.file.size, stored.info.slideWidth, stored.info.slideHeight, actorName(req), session.session_id]
+      [deckId, deckName, stored.relative, req.file.originalname, req.file.size, stored.info ? stored.info.slideWidth : null, stored.info ? stored.info.slideHeight : null, actorName(req), session.session_id]
     );
-    await replaceSlides(deckId, stored.info.slides);
+    if (stored.info) await replaceSlides(deckId, stored.info.slides);
   } else {
     const deck = req.body.deck_id ? await dbGet('SELECT deck_id, name, session_id FROM content_decks WHERE deck_id = ?', [String(req.body.deck_id)]) : null;
     if (!deck || (deck.session_id && deck.session_id !== session.session_id)) {
