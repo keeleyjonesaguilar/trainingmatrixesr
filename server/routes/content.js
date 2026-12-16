@@ -13,7 +13,7 @@ const { requireAdmin } = require('../middleware/auth');
 const { logActivity } = require('../lib/activityLog');
 const { DATA_DIR } = require('../lib/paths');
 const { readDeck, streamPart, TRANSITIONS, DeckError } = require('../lib/pptxDeck');
-const { deckFilePath, deckFileExists, sendPlainDeck, classPowerpointsWithLinks } = require('../lib/classPowerpoints');
+const { deckFilePath, deckFileExists, sendPlainDeck, classPowerpoints, classPowerpointsWithLinks } = require('../lib/classPowerpoints');
 const slidePictures = require('../lib/slidePictures');
 
 const router = express.Router();
@@ -176,7 +176,8 @@ router.get('/transitions', (req, res) => {
 // Every deck, with its slide/flag counts and the training types using it.
 router.get('/decks', async (req, res) => {
   const [decks, counts, links, days] = await Promise.all([
-    dbAll('SELECT * FROM content_decks ORDER BY LOWER(name)'),
+    // Decks uploaded for one class (session page, migration 100) aren't part of the library.
+    dbAll('SELECT * FROM content_decks WHERE session_id IS NULL ORDER BY LOWER(name)'),
     dbAll(`SELECT deck_id, COUNT(*) AS slides, SUM(CASE WHEN flagged = 1 THEN 1 ELSE 0 END) AS flagged, SUM(CASE WHEN hidden = 1 THEN 1 ELSE 0 END) AS hidden
            FROM content_deck_slides GROUP BY deck_id`),
     dbAll('SELECT training_id, training_name, deck_id FROM master_trainings WHERE deck_id IS NOT NULL ORDER BY training_name'),
@@ -410,6 +411,114 @@ router.get('/decks/:id/download', async (req, res) => {
 router.get('/sessions/:id/powerpoints', async (req, res) => {
   const session = await dbGet('SELECT * FROM training_sessions WHERE session_id = ?', [req.params.id]);
   if (!session) return res.status(404).json({ error: 'Session not found.' });
+  return res.json(await classPowerpointsWithLinks(session));
+});
+
+// ---- One class's own PowerPoints (migration 100, Keeley 2026-12-16: "In TBT and other trainings,
+// I need to be able to add or replace powerpoints from that training session") ----
+
+// A deck uploaded for one class goes once no change of that class uses it any more.
+async function removeClassDeckIfUnused(deckId, sessionId) {
+  const deck = await dbGet('SELECT deck_id, session_id FROM content_decks WHERE deck_id = ?', [deckId]);
+  if (!deck || deck.session_id !== sessionId) return;
+  const still = await dbGet('SELECT 1 AS x FROM session_powerpoints WHERE deck_id = ?', [deckId]);
+  if (still) return;
+  await dbRun('DELETE FROM content_decks WHERE deck_id = ?', [deckId]);
+  fs.rm(path.join(DECKS_DIR, deckId), { recursive: true, force: true }, () => {});
+}
+
+function sameDay(a, b) {
+  return (a == null ? null : Number(a)) === (b == null ? null : Number(b));
+}
+
+// Add a PowerPoint to the class, or put one in place of one of its standard ones (`replaces` = that
+// one's slot). Either upload a .pptx (kept for this class only) or pick a Content page deck (deck_id).
+// `day` is the course day on a multi-day class.
+router.post('/sessions/:id/powerpoints', requireAdmin, async (req, res) => {
+  const session = await dbGet('SELECT * FROM training_sessions WHERE session_id = ?', [req.params.id]);
+  if (!session) return res.status(404).json({ error: 'Session not found.' });
+  if (!(await receiveFile(req, res))) return;
+  const dropUpload = () => { if (req.file) fs.rm(req.file.path, { force: true }, () => {}); };
+
+  const plan = await classPowerpoints(session);
+  const multiDay = plan.groups.some((g) => g.day);
+  let day = null;
+  if (multiDay) {
+    day = Number(req.body.day);
+    if (!plan.groups.some((g) => g.day === day)) { dropUpload(); return res.status(400).json({ error: 'Pick which day this PowerPoint is for.' }); }
+  }
+  const replaces = cleanText(req.body.replaces, 300);
+  let replacedLabel = null;
+  if (replaces) {
+    const group = plan.groups.find((g) => sameDay(g.day, day));
+    const target = group && group.items.find((it) => it.slot === replaces);
+    if (!target) { dropUpload(); return res.status(400).json({ error: 'That PowerPoint isn\'t on this class any more - reload the page and try again.' }); }
+    replacedLabel = target.replaced_label || target.label;
+  }
+
+  let deckId;
+  let deckName;
+  if (req.file) {
+    deckName = cleanText(req.body.name, 200) || path.basename(req.file.originalname, path.extname(req.file.originalname));
+    deckId = uuidv4();
+    let stored;
+    try {
+      stored = await storeUpload(deckId, req.file);
+    } catch (err) {
+      if (err instanceof DeckError) return res.status(400).json({ error: err.message });
+      throw err;
+    }
+    await dbRun(
+      `INSERT INTO content_decks (deck_id, name, file_path, original_filename, file_size, slide_width, slide_height, uploaded_at, uploaded_by, session_id, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, now_utc_text(), ?, ?, now_utc_text())`,
+      [deckId, deckName, stored.relative, req.file.originalname, req.file.size, stored.info.slideWidth, stored.info.slideHeight, actorName(req), session.session_id]
+    );
+    await replaceSlides(deckId, stored.info.slides);
+  } else {
+    const deck = req.body.deck_id ? await dbGet('SELECT deck_id, name, session_id FROM content_decks WHERE deck_id = ?', [String(req.body.deck_id)]) : null;
+    if (!deck || (deck.session_id && deck.session_id !== session.session_id)) {
+      return res.status(400).json({ error: 'Upload a PowerPoint (.pptx) or pick one from the Content page.' });
+    }
+    deckId = deck.deck_id;
+    deckName = deck.name;
+  }
+
+  // A new replacement for the same PowerPoint takes the place of the earlier one.
+  const existing = await dbAll('SELECT * FROM session_powerpoints WHERE session_id = ?', [session.session_id]);
+  if (replaces) {
+    const old = existing.filter((c) => c.replaces === replaces && sameDay(c.day, day));
+    for (const c of old) {
+      await dbRun('DELETE FROM session_powerpoints WHERE id = ?', [c.id]); // eslint-disable-line no-await-in-loop
+      if (c.deck_id !== deckId) await removeClassDeckIfUnused(c.deck_id, session.session_id); // eslint-disable-line no-await-in-loop
+    }
+  }
+  const position = existing.reduce((m, c) => Math.max(m, Number(c.position) || 0), 0) + 1;
+  await dbRun(
+    'INSERT INTO session_powerpoints (id, session_id, day, replaces, deck_id, position, added_by) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    [uuidv4(), session.session_id, day, replaces, deckId, position, actorName(req)]
+  );
+  logActivity({
+    actor: req.user, action: replaces ? 'session_powerpoint_replaced' : 'session_powerpoint_added', entityType: 'training_session', entityId: session.session_id,
+    entityLabel: session.training_type_label,
+    details: [day ? `Day ${day}` : null, replaces ? `${replacedLabel} -> ${deckName}` : deckName, req.file ? 'uploaded for this class' : 'from the Content page'].filter(Boolean).join(' · '),
+    req,
+  });
+  return res.status(201).json(await classPowerpointsWithLinks(session));
+});
+
+// Undo a class change: an added PowerPoint comes off, a replaced one goes back to the standard one.
+router.delete('/sessions/:id/powerpoints/:changeId', requireAdmin, async (req, res) => {
+  const session = await dbGet('SELECT * FROM training_sessions WHERE session_id = ?', [req.params.id]);
+  if (!session) return res.status(404).json({ error: 'Session not found.' });
+  const change = await dbGet('SELECT * FROM session_powerpoints WHERE id = ? AND session_id = ?', [req.params.changeId, session.session_id]);
+  if (!change) return res.status(404).json({ error: 'That change was already undone - reload the page.' });
+  const deck = await dbGet('SELECT name FROM content_decks WHERE deck_id = ?', [change.deck_id]);
+  await dbRun('DELETE FROM session_powerpoints WHERE id = ?', [change.id]);
+  await removeClassDeckIfUnused(change.deck_id, session.session_id);
+  logActivity({
+    actor: req.user, action: change.replaces ? 'session_powerpoint_replace_undone' : 'session_powerpoint_removed', entityType: 'training_session', entityId: session.session_id,
+    entityLabel: session.training_type_label, details: [change.day ? `Day ${change.day}` : null, deck ? deck.name : null].filter(Boolean).join(' · ') || null, req,
+  });
   return res.json(await classPowerpointsWithLinks(session));
 });
 

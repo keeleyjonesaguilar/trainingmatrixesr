@@ -14,6 +14,9 @@
 //   - Feedback: the last deck of the class - on a multi-day course, the last deck of EACH day, so
 //     attendees rate that day's trainer before they leave (Keeley, 2026-11-06; the feedback form
 //     starts on the current class day)
+// The office can change them for one class on the session page (migration 100, 2026-12-16):
+// replace a standard PowerPoint with another, or add more. Toolbox talks have no standard one, so
+// all of theirs are added there. A replacement keeps the place (and QR slides) of the one it replaces.
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
@@ -61,14 +64,18 @@ function publicBaseUrl() {
 // `available` is false when the training type has no deck yet or its file isn't on this server -
 // those still show, so a missing PowerPoint is noticed before class rather than at it.
 async function classPowerpoints(session) {
-  if (!session || session.session_kind === 'toolbox_talk') return { groups: [] };
+  if (!session) return { groups: [] };
+  const isToolbox = session.session_kind === 'toolbox_talk';
   const trainingsById = new Map((await dbAll('SELECT training_id, training_name, deck_id, default_day_topics, default_day_decks FROM master_trainings')).map((t) => [t.training_id, t]));
-  const decksById = new Map((await dbAll('SELECT deck_id, name, file_path FROM content_decks')).map((d) => [d.deck_id, d]));
+  const decksById = new Map((await dbAll('SELECT deck_id, name, file_path, session_id FROM content_decks')).map((d) => [d.deck_id, d]));
+  const changes = await dbAll('SELECT * FROM session_powerpoints WHERE session_id = ? ORDER BY position, added_at', [session.session_id]);
 
+  // `slot` names a standard PowerPoint so a class change can say which one it replaces.
   const itemFor = (trainingId, fallbackLabel) => {
     const training = trainingId ? trainingsById.get(trainingId) : null;
     const deck = training && training.deck_id ? decksById.get(training.deck_id) : null;
     return {
+      slot: `t:${trainingId || fallbackLabel || ''}`,
       label: stripTrainingIdPrefix(training ? training.training_name : fallbackLabel || ''),
       training_id: trainingId || null,
       deck_id: deck ? deck.deck_id : null,
@@ -82,6 +89,7 @@ async function classPowerpoints(session) {
   const deckItem = (deckId) => {
     const deck = decksById.get(deckId);
     return {
+      slot: `d:${deck.deck_id}`,
       label: deck.name,
       training_id: null,
       deck_id: deck.deck_id,
@@ -95,7 +103,9 @@ async function classPowerpoints(session) {
   const dedupe = (items) => items.filter((it, i) => !it.deck_id || items.findIndex((o) => o.deck_id === it.deck_id) === i);
 
   let groups;
-  if (isMultiDay(session)) {
+  if (isToolbox) {
+    groups = [{ day: null, items: [] }];
+  } else if (isMultiDay(session)) {
     const course = trainingsById.get(session.master_training_id);
     const dayDecks = parseJson(course && course.default_day_decks);
     const topics = parseJson(course && course.default_day_topics) || [];
@@ -110,6 +120,7 @@ async function classPowerpoints(session) {
       if (!items.length && course && course.deck_id && decksById.has(course.deck_id)) items = [deckItem(course.deck_id)];
       if (!items.length) {
         items = [{
+          slot: 'empty',
           label: `Day ${i + 1} PowerPoint`,
           training_id: null,
           deck_id: null,
@@ -130,6 +141,37 @@ async function classPowerpoints(session) {
     groups = [{ day: null, items: dedupe(parts.map((p) => itemFor(p.master_training_id, p.label))) }];
   }
 
+  // This class's own changes: a replacement takes the place of the one it replaces (a change whose
+  // PowerPoint isn't in the plan any more - the training changed - is left out); added ones go last.
+  const classItem = (change, replaced) => {
+    const deck = decksById.get(change.deck_id);
+    return {
+      slot: replaced ? replaced.slot : null,
+      label: deck.name,
+      training_id: replaced ? replaced.training_id : null,
+      deck_id: deck.deck_id,
+      deck_name: deck.name,
+      available: deckFileExists(deck),
+      missing_reason: deckFileExists(deck) ? null : 'The PowerPoint file needs to be uploaded again',
+      fix_path: null,
+      change_id: change.id,
+      class_only: Boolean(deck.session_id),
+      replaced_label: replaced ? replaced.label : null,
+      ...(replaced && replaced.signInEach ? { signInEach: true } : {}),
+    };
+  };
+  if (changes.length) {
+    groups = groups.map((g) => {
+      const mine = changes.filter((c) => (c.day || null) === (g.day || null) && decksById.has(c.deck_id));
+      const items = g.items.map((it) => {
+        const swap = mine.find((c) => c.replaces && c.replaces === it.slot);
+        return swap ? classItem(swap, it) : it;
+      });
+      mine.filter((c) => !c.replaces).forEach((c) => items.push(classItem(c, null)));
+      return { ...g, items: dedupe(items) };
+    });
+  }
+
   // Where the QR slides go: only on decks that can actually be downloaded.
   groups.forEach((g, gi) => {
     const ready = g.items.filter((it) => it.available);
@@ -140,6 +182,7 @@ async function classPowerpoints(session) {
       delete it.signInEach; // eslint-disable-line no-param-reassign
     });
   });
+  if (isToolbox && !groups[0].items.length) return { groups: [] };
   return { groups };
 }
 

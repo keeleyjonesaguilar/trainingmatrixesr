@@ -88,7 +88,7 @@ async function queueSlidePictures(deckId) {
 // part-way) are queued, oldest first.
 async function queueMissingSlidePictures() {
   if (!isConfigured()) return;
-  const decks = await dbAll("SELECT deck_id FROM content_decks WHERE preview_status IS NULL OR preview_status = 'pending' ORDER BY created_at");
+  const decks = await dbAll("SELECT deck_id FROM content_decks WHERE (preview_status IS NULL OR preview_status = 'pending') AND session_id IS NULL ORDER BY created_at");
   for (const d of decks) await queueSlidePictures(d.deck_id); // eslint-disable-line no-await-in-loop
 }
 

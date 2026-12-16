@@ -92,6 +92,7 @@ const { isValidPhoneNumber } = require('../lib/phone');
 const { parseName, firstLast } = require('../lib/names');
 const fs = require('fs');
 const path = require('path');
+const { DATA_DIR } = require('../lib/paths');
 const multer = require('multer');
 const { clearSendToClientAlert } = require('../lib/sendToClientAlerts');
 
@@ -1037,6 +1038,9 @@ router.delete('/:id', requireAdmin, async (req, res) => {
   for (const { certificate_path } of attendees) {
     if (certificate_path && fs.existsSync(certificate_path)) fs.unlink(certificate_path, () => {});
   }
+  // PowerPoints uploaded for this class only (migration 100) - their rows go with the session.
+  const classDecks = await dbAll('SELECT deck_id FROM content_decks WHERE session_id = ?', [req.params.id]);
+  for (const { deck_id: deckId } of classDecks) fs.rm(path.join(DATA_DIR, 'decks', deckId), { recursive: true, force: true }, () => {});
 
   await dbRun('DELETE FROM training_sessions WHERE session_id = ?', [req.params.id]);
   logActivity({

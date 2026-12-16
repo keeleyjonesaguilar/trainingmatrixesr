@@ -391,6 +391,12 @@ export const api = {
   deckSlidePictureUrl: (id, slideId) => `${BASE}/content/decks/${id}/slides/${slideId}/picture`,
   remakeSlidePictures: (id) => request(`/content/decks/${id}/slides-pictures`, { method: 'POST' }),
   getSessionPowerpoints: (sessionId) => request(`/content/sessions/${sessionId}/powerpoints`),
+  // One class's own PowerPoints (2026-12-16): upload a file (this class only) or pick a Content page
+  // deck; `replaces` = the slot of the standard one it stands in for, none = added. Returns the new plan.
+  addSessionPowerpoint: (sessionId, { file, deckId, day, replaces }, onProgress) => (file
+    ? uploadWithProgress(`/content/sessions/${sessionId}/powerpoints`, file, { day, replaces }, onProgress)
+    : request(`/content/sessions/${sessionId}/powerpoints`, { method: 'POST', body: JSON.stringify({ deck_id: deckId, day, replaces }) })),
+  removeSessionPowerpoint: (sessionId, changeId) => request(`/content/sessions/${sessionId}/powerpoints/${changeId}`, { method: 'DELETE' }),
 };
 
 // A file upload that reports how far along it is (0-100) - fetch can't.

@@ -922,6 +922,13 @@ tr:hover td { background: #fafbfc; }
 .class-ppt-group-title { font-weight: 700; font-size: 13px; margin-bottom: 4px; }
 .class-ppt-item { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 4px 0; font-size: 14px; }
 .class-ppt-item .class-ppt-qr { font-size: 11px; color: var(--color-text-muted); }
+.class-ppt-tag { font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 10px; background: #fff4d6; color: #7a5600; }
+.class-ppt-actions { display: inline-flex; gap: 6px; margin-left: auto; }
+.class-ppt-add { margin-top: 4px; }
+.class-ppt-message { font-size: 13px; padding: 6px 10px; margin-bottom: 8px; border-radius: 6px; background: #e8f5e9; color: #1b5e20; }
+.class-ppt-form { margin: 4px 0 8px; padding: 10px 12px; border: 1px solid var(--color-border, #ddd); border-radius: 8px; background: var(--color-bg, #f7f7f7); }
+.class-ppt-form-title { font-weight: 700; font-size: 13px; margin-bottom: 6px; }
+.class-ppt-choice { display: flex; align-items: center; gap: 8px; font-size: 13px; padding: 2px 0; cursor: pointer; }
 
 /* With the wider slide pictures, the controls go under the picture before the name gets squeezed. */
 @media (max-width: 1400px) {
