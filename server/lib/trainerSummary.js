@@ -322,7 +322,7 @@ function buildEmail(d, r, { added = false, morning = false, inPortal = false } =
     `At the end of class, show the <strong style="color:${FEEDBACK_COLOR};">gold FEEDBACK</strong> QR code that is at the end of the PowerPoint so attendees can rate the class.`,
     signoffOnly
       ? 'Sign off your day only at the END of class, after everyone has signed in - it opens the next day for sign-ins.'
-      : 'Close the session at the END of class, after everyone has signed in and given feedback - certificates and the roster are created automatically and emailed to you. Add any notes about the class (any issues?) on the close-out form.',
+      : `Close the session at the END of class, after everyone has signed in and given feedback - ${s.session_kind === 'toolbox_talk' ? 'the roster is' : 'certificates and the roster are'} created automatically and emailed to you. Add any notes about the class (any issues?) on the close-out form.`,
     inPortal ? 'On class day, use View roster on your Training Portal page to see who has signed in.'
       : r.portal ? `On class day you can also see who has signed in from the ESR Training Portal - sign in at ${link(`${publicBaseUrl()}/portal`)} and click View roster.` : null,
     inPortal
@@ -377,7 +377,7 @@ async function sendTrainerSummary(sessionId, { onlyEmployeeIds = null, added = f
   const d = await summaryDetails(sessionId);
   if (!d) return { error: 'Session not found.' };
   const s = d.session;
-  if (s.session_kind === 'toolbox_talk') return { skipped: 'toolbox_talk', sent_to: [], missing: [], failed: [] };
+  // Toolbox talks get a class summary too (Keeley, 2026-12-16).
   if (s.status === 'closed') return { error: 'This session is already closed.' };
   let onlyKeys = null;
   if (dayNumber && d.days.length) {

@@ -1597,7 +1597,7 @@ Their certificate and the training record it added to their employee file will b
             >
               {copiedLink === 'sign-in' ? 'Copied!' : 'Copy Link'}
             </button>
-            {isAdmin && session.status !== 'closed' && session.session_kind !== 'toolbox_talk' && (
+            {isAdmin && session.status !== 'closed' && (
               <button
                 type="button"
                 className="btn btn-secondary btn-sm"
@@ -1608,7 +1608,7 @@ Their certificate and the training record it added to their employee file will b
                 {sendingSummary ? 'Sending…' : 'Email Class Summary'}
               </button>
             )}
-            {isAdmin && session.status !== 'closed' && session.session_kind !== 'toolbox_talk' && (
+            {isAdmin && session.status !== 'closed' && (
               session.trainer_summary_sent_at ? (
                 <p style={{ fontSize: 12, color: 'var(--color-text-muted)', margin: '6px 0 0' }}>
                   Last emailed to the trainer(s) {formatEasternDateTime(session.trainer_summary_sent_at)}
@@ -1620,7 +1620,7 @@ Their certificate and the training record it added to their employee file will b
                 </p>
               )
             )}
-            {isAdmin && session.status !== 'closed' && session.session_kind !== 'toolbox_talk' && (
+            {isAdmin && session.status !== 'closed' && (
               <ScheduleSummary sessionId={id} />
             )}
 

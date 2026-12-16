@@ -36,7 +36,7 @@ async function claimMorning(sessionId, dayNumber, today) {
 // never mark a real class's morning email as sent.
 async function runMorningSummaries(today = easternToday(), { sessionIds = null } = {}) {
   const sessions = (await dbAll(
-    `SELECT * FROM training_sessions WHERE status = 'open' AND session_kind <> 'toolbox_talk' AND trainer_summary_sent_at IS NOT NULL
+    `SELECT * FROM training_sessions WHERE status = 'open' AND trainer_summary_sent_at IS NOT NULL
        AND (session_date = ? OR day_dates LIKE ?)`,
     [today, `%"${today}"%`]
   )).filter((x) => !sessionIds || sessionIds.includes(x.session_id));

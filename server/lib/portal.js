@@ -238,7 +238,7 @@ function teachesToday(session, myDays, today) {
 // (2026-10-14). Resolves { session, profiles } with the profiles that teach it, or null.
 async function teachingSession(session, sessionId) {
   const ts = await dbGet('SELECT * FROM training_sessions WHERE session_id = ?', [sessionId]);
-  if (!ts || ts.status !== 'open' || ts.session_kind === 'toolbox_talk') return null;
+  if (!ts || ts.status !== 'open') return null;
   const profiles = [];
   for (const e of session.profiles) {
     if (e.employee_type !== 'trainer' && !e.is_trainer) continue; // eslint-disable-line no-continue

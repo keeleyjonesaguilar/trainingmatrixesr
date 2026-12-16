@@ -878,9 +878,8 @@ router.get('/:id/scheduled-summaries', requireAdmin, async (req, res) => {
 });
 
 router.post('/:id/scheduled-summaries', requireAdmin, async (req, res) => {
-  const session = await dbGet('SELECT session_id, status, session_kind FROM training_sessions WHERE session_id = ?', [req.params.id]);
+  const session = await dbGet('SELECT session_id, status FROM training_sessions WHERE session_id = ?', [req.params.id]);
   if (!session) return res.status(404).json({ error: 'Session not found.' });
-  if (session.session_kind === 'toolbox_talk') return res.status(400).json({ error: "Toolbox talks don't have a class summary." });
   if (session.status === 'closed') return res.status(400).json({ error: 'This session is already closed.' });
   const sendAt = easternLocalToUtcText(req.body?.send_at_local);
   if (!sendAt) return res.status(400).json({ error: 'Pick a date and time to send it.' });

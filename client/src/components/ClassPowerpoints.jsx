@@ -77,7 +77,7 @@ export default function ClassPowerpoints({ session }) {
       <h3 style={{ margin: 0, fontSize: 14 }}>PowerPoints</h3>
       <p className="page-subtitle" style={{ margin: '2px 0 10px' }}>
         {isToolbox ? (
-          "Toolbox talks don't get a class summary email - download the PowerPoint here. This toolbox talk's Sign-In QR slide is added at the start and the Feedback QR slide at the end."
+          "What the trainer gets in the class summary email and Training Portal. This toolbox talk's Sign-In QR slide is added at the start and the Feedback QR slide at the end."
         ) : (
           <>
             What the trainer{perDay ? 's get for each day' : ' gets'} in the class summary email and Training Portal.
