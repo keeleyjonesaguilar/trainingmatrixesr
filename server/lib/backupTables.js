@@ -45,6 +45,7 @@ const TABLES_IN_DEPENDENCY_ORDER = [
   'ignored_compliance_gaps',
   'session_feedback',
   'session_feedback_trainers',
+  'session_ecards_log', // 2026-12-17, eCards Ordered close-out step
   // Added 2026-11-10 (had been missed): Requests page, scheduled / 5 AM trainer summaries, and the
   // public OSHA sign-up pages - each after the session/user it points at.
   'change_requests',

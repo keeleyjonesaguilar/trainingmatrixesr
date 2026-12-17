@@ -20,7 +20,7 @@ const SESSION_SORT_ACCESSORS = {
   trainer_name: (s) => (s.trainer_names || s.trainer_signed_name || s.trainer_name || '').toLowerCase(),
   attendee_count: (s) => s.attendee_count || 0,
   status: (s) => (s.status || '').toLowerCase(),
-  fulfillment: (s) => (s.sent_to_client ? 2 : 0) + (s.sent_to_trainees ? 1 : 0),
+  fulfillment: (s) => (s.ecards_ordered ? 4 : 0) + (s.sent_to_client ? 2 : 0) + (s.sent_to_trainees ? 1 : 0),
 };
 
 // The Training column (Keeley's request, 2026-10-05): a Multi Training Day says so, with its
@@ -67,13 +67,46 @@ function StatusBadge({ status }) {
 // Whether this session's roster/certs were sent to the client and/or trainees (Keeley's requests,
 // 2026-09-21 and 2026-10-21) - the close-out steps on the session's own page, summarized here on
 // one badge. Saved to Server was dropped (Keeley, 2026-11-03).
-function FulfillmentBadge({ sentToClient, sentToTrainees }) {
+// eCards (Keeley, 2026-12-17): a closed class whose training issues AHA eCards and has no order yet
+// needs cards, and the cards have to be ordered within 30 days of the class. Classes already past
+// the 30 days aren't flagged (Keeley: older classes were ordered before this step existed).
+const ECARD_LIMIT_DAYS = 30;
+function needsCards(s) {
+  if (!s.issues_ecards || s.status !== 'closed' || s.ecards_ordered) return false;
+  const left = ecardDaysLeft(s);
+  return left !== null && left >= 0;
+}
+function ecardDaysLeft(s) {
+  const utc = (d) => Date.UTC(Number(d.slice(0, 4)), Number(d.slice(5, 7)) - 1, Number(d.slice(8, 10)));
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s.session_date || '')) return null;
+  return Math.round((utc(s.session_date) - utc(easternToday())) / 86400000) + ECARD_LIMIT_DAYS;
+}
+
+function FulfillmentBadge({ session: s }) {
+  const { sent_to_client: sentToClient, sent_to_trainees: sentToTrainees } = s;
   const sentTo = sentToClient && sentToTrainees ? 'Sent to Client & Trainees'
     : sentToClient ? 'Sent to Client'
     : sentToTrainees ? 'Sent to Trainees'
     : '';
-  if (!sentTo) return <span className="page-subtitle" style={{ margin: 0 }}>—</span>;
-  return <span className={`badge ${sentToClient && sentToTrainees ? 'badge-current' : 'badge-noexpiration'}`}>{sentTo}</span>;
+  const badges = [];
+  if (sentTo) badges.push(<span key="sent" className={`badge ${sentToClient && sentToTrainees ? 'badge-current' : 'badge-noexpiration'}`}>{sentTo}</span>);
+  if (s.issues_ecards && s.ecards_ordered) badges.push(<span key="ecards" className="badge badge-current">eCards Ordered</span>);
+  if (needsCards(s)) {
+    const left = ecardDaysLeft(s);
+    const urgent = left !== null && left <= 5;
+    badges.push(
+      <span key="ecards" style={{ display: 'inline-flex', flexDirection: 'column', alignItems: 'flex-start', gap: 2 }}>
+        <span className={`badge ${urgent ? 'badge-expired' : 'badge-expiringsoon'}`}>Cards Needed</span>
+        {left !== null && (
+          <span style={{ fontSize: 12, fontWeight: urgent ? 700 : 400, color: urgent ? 'var(--status-expired-text)' : 'var(--color-text-muted)' }}>
+            {left > 0 ? `${left} day${left === 1 ? '' : 's'} left` : 'Last day to order'}
+          </span>
+        )}
+      </span>
+    );
+  }
+  if (!badges.length) return <span className="page-subtitle" style={{ margin: 0 }}>—</span>;
+  return <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 4 }}>{badges}</div>;
 }
 
 export default function Sessions() {
@@ -81,6 +114,15 @@ export default function Sessions() {
   const clientIdFilter = searchParams.get('client_id') || '';
   const [sessions, setSessions] = useState([]);
   const [sessionsLoading, setSessionsLoading] = useState(true);
+  // Client is picked from a list (Keeley's report, 2026-09-30: the free-text filter missed on
+  // capitalization/spelling); a ?client_id= link from a client's page pre-selects it.
+  // Opens on Open sessions (Keeley, 2026-10-06: the closed ones make the list overwhelming) -
+  // "All statuses", "Closed" or "Cards needed" is one pick away, and Reset Filters comes back here.
+  const [filters, setFilters] = useState(() => {
+    const saved = savedFilters().filters || {};
+    // A ?client_id= link wins over the saved client.
+    return { client_id: clientIdFilter || saved.client_id || '', status: saved.status || 'open' };
+  });
   // Training / trainer / date filters (Keeley's request, 2026-10-05) - applied here to the loaded
   // list; client and status still go to the server like before.
   const [listFilters, setListFilters] = useState(() => ({ ...EMPTY_LIST_FILTERS, ...savedFilters().listFilters }));
@@ -89,7 +131,8 @@ export default function Sessions() {
     && (!listFilters.trainer_id || (s.trainer_ids || [s.trainer_employee_id]).includes(listFilters.trainer_id))
     && (!listFilters.date_from || s.session_date >= listFilters.date_from)
     && (!listFilters.date_to || s.session_date <= listFilters.date_to)
-  )), [sessions, listFilters]);
+    && (filters.status !== 'cards_needed' || needsCards(s))
+  )), [sessions, listFilters, filters.status]);
   const { sortedRows: sortedSessions, toggleSort, sortIndicator } = useSortableRows(filteredSessions, SESSION_SORT_ACCESSORS, 'session_date', 'desc');
   const [trainings, setTrainings] = useState([]);
   const [decks, setDecks] = useState([]); // Content page PowerPoints, to list what the trainer will get
@@ -110,15 +153,6 @@ export default function Sessions() {
   // changes, so a fresh selection always starts from that type's own default and has to be
   // overridden again on purpose - it never carries a previous type's override forward.
   const [durationOverride, setDurationOverride] = useState(false);
-  // Client is picked from a list (Keeley's report, 2026-09-30: the free-text filter missed on
-  // capitalization/spelling); a ?client_id= link from a client's page pre-selects it.
-  // Opens on Open sessions (Keeley, 2026-10-06: the closed ones make the list overwhelming) -
-  // "All statuses" or "Closed" is one pick away, and Reset Filters comes back here.
-  const [filters, setFilters] = useState(() => {
-    const saved = savedFilters().filters || {};
-    // A ?client_id= link wins over the saved client.
-    return { client_id: clientIdFilter || saved.client_id || '', status: saved.status || 'open' };
-  });
   useEffect(() => {
     try {
       sessionStorage.setItem(SAVED_FILTERS_KEY, JSON.stringify({ filters, listFilters }));
@@ -229,7 +263,8 @@ export default function Sessions() {
   const load = () => {
     setSessionsLoading(true);
     api
-      .listTrainingSessions({ status: filters.status, client_id: filters.client_id })
+      // "Cards needed" is closed classes, narrowed down here.
+      .listTrainingSessions({ status: filters.status === 'cards_needed' ? 'closed' : filters.status, client_id: filters.client_id })
       .then(setSessions)
       .catch((err) => setError(err.message))
       .finally(() => setSessionsLoading(false));
@@ -956,6 +991,7 @@ export default function Sessions() {
             <option value="">All statuses</option>
             <option value="open">Open</option>
             <option value="closed">Closed</option>
+            <option value="cards_needed">Cards needed</option>
           </select>
         </div>
         <button
@@ -999,7 +1035,7 @@ export default function Sessions() {
                   <StatusBadge status={s.status} />
                 </td>
                 <td>
-                  <FulfillmentBadge sentToClient={s.sent_to_client} sentToTrainees={s.sent_to_trainees} />
+                  <FulfillmentBadge session={s} />
                 </td>
               </tr>
             ))}

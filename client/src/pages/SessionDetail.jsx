@@ -15,6 +15,7 @@ import AttendeeDocumentsUpload from '../components/AttendeeDocumentsUpload.jsx';
 import PublicSignupPanel from '../components/PublicSignupPanel.jsx';
 import ClassPowerpoints from '../components/ClassPowerpoints.jsx';
 import ClassNeeds from '../components/ClassNeeds.jsx';
+import EcardsStep from '../components/EcardsStep.jsx';
 import { trainerReviewsHref } from '../components/TrainerReviewsReport.jsx';
 import FitTestFields, {
   FIT_TEST_TRAINING_ID, fitFieldsFromSaved, fitFieldsPayload, fitFieldsProblem, fitSavedFromSession,
@@ -1357,6 +1358,10 @@ Their certificate and the training record it added to their employee file will b
               </label>
             );
           })}
+          {/* Third step on classes whose training issues AHA eCards (Keeley, 2026-12-17). */}
+          {!!session.issues_ecards && (
+            <EcardsStep session={session} number={3} onSaved={(updated) => setSession((prev) => (prev ? { ...prev, ...updated } : prev))} />
+          )}
         </div>
       )}
 

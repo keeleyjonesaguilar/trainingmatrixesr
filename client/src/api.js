@@ -257,6 +257,18 @@ export const api = {
   deleteTrainingSession: (id) => request(`/training-sessions/${id}`, { method: 'DELETE' }),
   updateSessionFulfillment: (id, payload) =>
     request(`/training-sessions/${id}/fulfillment`, { method: 'PATCH', body: JSON.stringify(payload) }),
+  // eCards Ordered step - `fields` plus an optional receipt File, sent as one form.
+  updateSessionEcards: (id, fields, receipt) => {
+    const formData = new FormData();
+    Object.entries(fields).forEach(([k, v]) => formData.append(k, v === null || v === undefined ? '' : String(v)));
+    if (receipt) formData.append('receipt', receipt);
+    return fetch(`${BASE}/training-sessions/${id}/ecards`, { method: 'PATCH', body: formData, credentials: 'include' }).then(async (res) => {
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body.error || `Save failed (${res.status})`);
+      return body;
+    });
+  },
+  ecardsReceiptUrl: (id) => `${BASE}/training-sessions/${id}/ecards/receipt`,
   updateSessionNeeds: (id, payload) =>
     request(`/training-sessions/${id}/needs`, { method: 'PATCH', body: JSON.stringify(payload) }),
   requestClassNeeds: (id) => request(`/training-sessions/${id}/needs/request`, { method: 'POST' }),

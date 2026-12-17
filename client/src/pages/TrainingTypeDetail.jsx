@@ -186,6 +186,7 @@ function SettingsPanel({ training, isAdmin, onSaved, onDeleted }) {
         <p className="page-subtitle" style={{ margin: 0 }}>
           {training.training_type} · Default Expiration: {training.default_expiration}
           {training.default_duration ? ` · Default Duration: ${training.default_duration}` : ''} · {training.active ? 'Active' : 'Inactive'}
+          {training.issues_ecards ? ' · Issues eCards' : ''}
         </p>
         {isAdmin && <button type="button" className="link-button" onClick={() => setEditing(true)}>Edit Settings</button>}
         {isAdmin && (
@@ -235,6 +236,14 @@ function SettingsPanel({ training, isAdmin, onSaved, onDeleted }) {
           <select value={form.active ? '1' : '0'} onChange={(e) => setForm({ ...form, active: e.target.value === '1' })}>
             <option value="1">Active</option>
             <option value="0">Inactive</option>
+          </select>
+        </div>
+        {/* Classes of this type get the eCards Ordered close-out step and the Cards Needed badge. */}
+        <div className="field-row">
+          <label>Issues eCards</label>
+          <select value={form.issues_ecards ? '1' : '0'} onChange={(e) => setForm({ ...form, issues_ecards: e.target.value === '1' })}>
+            <option value="0">No</option>
+            <option value="1">Yes - track eCard orders</option>
           </select>
         </div>
       </div>

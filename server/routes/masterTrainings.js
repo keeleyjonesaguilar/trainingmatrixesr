@@ -106,7 +106,8 @@ router.put('/:id', requireAdmin, async (req, res) => {
     if (has('default_day_decks') || !totalDays) await dbRun('UPDATE master_trainings SET default_day_topics = NULL WHERE training_id = ?', [req.params.id]);
   }
   await dbRun(
-    `UPDATE master_trainings SET training_name=?, training_type=?, default_expiration=?, active=?, display_order=?, outline=?, default_duration=?
+    `UPDATE master_trainings SET training_name=?, training_type=?, default_expiration=?, active=?, display_order=?, outline=?, default_duration=?,
+       issues_ecards=?
      WHERE training_id=?`,
     [
       merged.training_name,
@@ -116,6 +117,8 @@ router.put('/:id', requireAdmin, async (req, res) => {
       merged.display_order,
       merged.outline ?? null,
       merged.default_duration ?? null,
+      // Issues AHA eCards - shows the eCards Ordered close-out step (migration 101).
+      merged.issues_ecards && merged.issues_ecards !== '0' ? 1 : 0,
       req.params.id,
     ]
   );

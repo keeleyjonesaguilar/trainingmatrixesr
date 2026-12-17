@@ -24,7 +24,7 @@ const { sendClassNeedsRequest, sendClassNeedsRequestSafely } = require('../lib/c
 const { notifyAllUsers } = require('../lib/notifications');
 const { finishCloseOut } = require('../lib/finishCloseOut');
 const { attendeeEmailOptions, sendAttendeeCertificates, sendCompanyCertificates } = require('../lib/certificateEmails');
-const { easternLocalToUtcText } = require('../lib/dates');
+const { easternLocalToUtcText, easternToday } = require('../lib/dates');
 const { labeledQrPng } = require('../lib/qrLabel');
 
 // A session with per-training durations: `duration` is the total of them all (migration 078,
@@ -179,6 +179,12 @@ function withParsedDayDates(session) {
   };
 }
 
+// Whether any of the session's trainings issues AHA eCards (master_trainings.issues_ecards,
+// migration 101) - 1 or 0. Shows the eCards Ordered close-out step and the Cards Needed badge.
+const ISSUES_ECARDS_SQL = `(SELECT COALESCE(MAX(mt.issues_ecards), 0) FROM master_trainings mt
+     WHERE mt.training_id = ts.master_training_id
+        OR mt.training_id IN (SELECT sat.master_training_id FROM session_additional_trainings sat WHERE sat.session_id = ts.session_id))`;
+
 const SESSION_WITH_CLIENT_SQL = `
   SELECT ts.*, c.client_name, c.certificate_emails AS client_certificate_emails
   FROM training_sessions ts
@@ -203,7 +209,8 @@ const SESSION_LIST_SQL = `
         'assigned_id', sd.assigned_trainer_employee_id) ORDER BY sd.day_number)
      FROM session_days sd WHERE sd.session_id = ts.session_id AND sd.day_number <= COALESCE(ts.total_days, 0)) AS day_trainer_list,
     (SELECT json_agg(json_build_object('label', sat.training_type_label, 'id', sat.master_training_id) ORDER BY sat.display_order)
-     FROM session_additional_trainings sat WHERE sat.session_id = ts.session_id) AS additional_training_list
+     FROM session_additional_trainings sat WHERE sat.session_id = ts.session_id) AS additional_training_list,
+    ${ISSUES_ECARDS_SQL} AS issues_ecards
   FROM training_sessions ts
   JOIN clients c ON c.client_id = ts.client_id
 `;
@@ -348,6 +355,7 @@ router.get('/:id', async (req, res) => {
     additional_trainings: additionalTrainings,
     days: await getSessionDays(session),
     co_trainers: await getCoTrainers(session.session_id),
+    ...(await ecardsState(session.session_id)),
   });
 });
 
@@ -1033,6 +1041,7 @@ router.delete('/:id', requireAdmin, async (req, res) => {
   if (!existing) return res.status(404).json({ error: 'Session not found' });
 
   if (existing.roster_pdf_path && fs.existsSync(existing.roster_pdf_path)) fs.unlink(existing.roster_pdf_path, () => {});
+  if (existing.ecards_receipt_path && fs.existsSync(existing.ecards_receipt_path)) fs.unlink(existing.ecards_receipt_path, () => {});
   const attendees = await dbAll('SELECT certificate_path FROM session_attendees WHERE session_id = ?', [req.params.id]);
   for (const { certificate_path } of attendees) {
     if (certificate_path && fs.existsSync(certificate_path)) fs.unlink(certificate_path, () => {});
@@ -1468,6 +1477,154 @@ router.post('/:id/attendee-documents', requireAdmin, async (req, res) => {
     });
     res.status(201).json({ saved: saved.length, details: saved });
   });
+});
+
+// eCards Ordered close-out step (migration 101, Keeley 2026-12-17) - after a First Aid/CPR/AED class
+// the office enters it in Enrollware and orders the AHA eCards. Shown only when one of the session's
+// trainings issues eCards (Training Type setting). One multipart save: the order's details plus an
+// optional receipt (PDF/JPG/PNG, kept with the attendee documents). Every change goes in
+// session_ecards_log with who and when.
+const ECARDS_COLUMNS = [
+  'issues_ecards', 'ecards_ordered', 'ecards_order_date', 'ecards_ordered_by', 'ecards_class_number', 'ecards_order_number',
+  'ecards_order_total', 'ecards_card_count', 'ecards_receipt_filename', 'ecards_notes',
+];
+async function ecardsState(sessionId) {
+  const row = await dbGet(
+    `SELECT ${ISSUES_ECARDS_SQL} AS issues_ecards, ts.ecards_ordered, ts.ecards_order_date, ts.ecards_ordered_by, ts.ecards_class_number,
+       ts.ecards_order_number, ts.ecards_order_total, ts.ecards_card_count, ts.ecards_receipt_filename, ts.ecards_notes
+     FROM training_sessions ts WHERE ts.session_id = ?`,
+    [sessionId]
+  );
+  const log = await dbAll('SELECT changed_at, changed_by, details FROM session_ecards_log WHERE session_id = ? ORDER BY changed_at DESC', [sessionId]);
+  const out = Object.fromEntries(ECARDS_COLUMNS.map((k) => [k, row ? row[k] : null]));
+  out.issues_ecards = Number(out.issues_ecards) || 0;
+  out.ecards_order_total = out.ecards_order_total === null || out.ecards_order_total === undefined ? null : Number(out.ecards_order_total);
+  return { ...out, ecards_log: log };
+}
+
+const ecardsReceiptUpload = multer({
+  storage: multer.diskStorage({
+    destination: (req, file, cb) => { fs.mkdirSync(ATTENDEE_DOCS_DIR, { recursive: true }); cb(null, ATTENDEE_DOCS_DIR); },
+    filename: (req, file, cb) => cb(null, `${uuidv4()}${path.extname(file.originalname) || ''}`),
+  }),
+  limits: { fileSize: 15 * 1024 * 1024, files: 1 },
+  fileFilter: (req, file, cb) => (/\.(pdf|jpg|jpeg|png)$/i.test(file.originalname)
+    ? cb(null, true)
+    : cb(new Error(`${file.originalname}: the receipt has to be a PDF, JPG, or PNG file`))),
+});
+
+const ECARDS_LABELS = {
+  ecards_order_date: 'Order date',
+  ecards_class_number: 'Enrollware class #',
+  ecards_order_number: 'Enrollware order #',
+  ecards_order_total: 'Order total',
+  ecards_card_count: 'Number of cards',
+  ecards_notes: 'Notes',
+};
+const money = (n) => (n === null || n === undefined ? '' : `$${Number(n).toFixed(2)}`);
+
+router.patch('/:id/ecards', requireAdmin, (req, res) => {
+  ecardsReceiptUpload.single('receipt')(req, res, async (err) => {
+    const file = req.file;
+    const discard = () => { if (file) fs.unlink(file.path, () => {}); };
+    if (err) { discard(); return res.status(400).json({ error: err.message }); }
+    try {
+      const session = await dbGet(
+        `SELECT ts.*, c.client_name, ${ISSUES_ECARDS_SQL} AS issues_ecards,
+           (SELECT COUNT(*) FROM session_attendees sa WHERE sa.session_id = ts.session_id) AS attendee_count
+         FROM training_sessions ts JOIN clients c ON c.client_id = ts.client_id WHERE ts.session_id = ?`,
+        [req.params.id]
+      );
+      if (!session) { discard(); return res.status(404).json({ error: 'Session not found' }); }
+      if (!Number(session.issues_ecards)) { discard(); return res.status(400).json({ error: "This session's training doesn't issue eCards." }); }
+      if (file && process.env.RENDER !== 'true' && process.env.ALLOW_LOCAL_ROSTER_REBUILD !== 'on' && process.env.TEST_SITE !== '1') {
+        discard();
+        return res.status(400).json({ error: 'Upload the receipt from the live site (esr-training.com) - this copy of the app stores files on this computer only.' });
+      }
+
+      const body = req.body || {};
+      const has = (k) => Object.prototype.hasOwnProperty.call(body, k);
+      const text = (v, max) => String(v ?? '').trim().slice(0, max) || null;
+      const next = {};
+      if (has('order_date')) {
+        const d = text(body.order_date, 10);
+        if (d && !DAY_DATE_PATTERN.test(d)) { discard(); return res.status(400).json({ error: 'Order date has to be a date.' }); }
+        next.ecards_order_date = d;
+      }
+      if (has('class_number')) next.ecards_class_number = text(String(body.class_number || '').replace(/^#\s*/, ''), 50);
+      if (has('order_number')) next.ecards_order_number = text(String(body.order_number || '').replace(/^#\s*/, ''), 50);
+      if (has('order_total')) {
+        const t = String(body.order_total ?? '').replace(/[$,\s]/g, '');
+        if (t && !/^\d{1,7}(\.\d{1,2})?$/.test(t)) { discard(); return res.status(400).json({ error: 'Order total has to be a dollar amount, like 167.31.' }); }
+        next.ecards_order_total = t ? Number(t) : null;
+      }
+      if (has('card_count')) {
+        const n = String(body.card_count ?? '').trim();
+        if (n && !/^\d{1,4}$/.test(n)) { discard(); return res.status(400).json({ error: 'Number of cards has to be a whole number.' }); }
+        next.ecards_card_count = n ? Number(n) : null;
+      }
+      if (has('notes')) next.ecards_notes = text(body.notes, 2000);
+
+      const wasOrdered = Number(session.ecards_ordered) === 1;
+      const ordered = has('ordered') ? ['1', 'true', 'on'].includes(String(body.ordered).toLowerCase()) : wasOrdered;
+      const changes = [];
+      if (ordered && !wasOrdered) {
+        next.ecards_ordered = 1;
+        next.ecards_ordered_by = req.user.username;
+        // Defaults when ticked: today, and the roster count.
+        if (!(next.ecards_order_date ?? (has('order_date') ? null : session.ecards_order_date))) next.ecards_order_date = easternToday();
+        if ((next.ecards_card_count ?? (has('card_count') ? null : session.ecards_card_count)) === null) next.ecards_card_count = Number(session.attendee_count) || null;
+        changes.push('Ticked eCards ordered');
+      } else if (!ordered && wasOrdered) {
+        next.ecards_ordered = 0;
+        next.ecards_ordered_by = null;
+        changes.push('Unticked eCards ordered');
+      }
+      for (const [col, label] of Object.entries(ECARDS_LABELS)) {
+        if (!(col in next)) continue; // eslint-disable-line no-continue
+        const before = col === 'ecards_order_total' ? (session[col] === null ? null : Number(session[col])) : session[col];
+        if (String(before ?? '') === String(next[col] ?? '')) continue; // eslint-disable-line no-continue
+        const show = (v) => (v === null || v === undefined || v === '' ? '(blank)' : col === 'ecards_order_total' ? money(v) : String(v));
+        changes.push(col === 'ecards_notes' ? 'Notes changed' : `${label}: ${show(before)} → ${show(next[col])}`);
+      }
+      if (file) {
+        next.ecards_receipt_path = file.path;
+        next.ecards_receipt_filename = file.originalname;
+        changes.push(`${session.ecards_receipt_path ? 'Receipt replaced' : 'Receipt uploaded'}: ${file.originalname}`);
+      }
+
+      const cols = Object.keys(next);
+      if (cols.length) {
+        await dbRun(`UPDATE training_sessions SET ${cols.map((c) => `${c} = ?`).join(', ')} WHERE session_id = ?`, [...cols.map((c) => next[c]), session.session_id]);
+      }
+      if (file && session.ecards_receipt_path && session.ecards_receipt_path !== file.path && fs.existsSync(session.ecards_receipt_path)) {
+        fs.unlink(session.ecards_receipt_path, () => {});
+      }
+      if (changes.length) {
+        await dbRun('INSERT INTO session_ecards_log (log_id, session_id, changed_at, changed_by, details) VALUES (?, ?, ?, ?, ?)', [uuidv4(), session.session_id, new Date().toISOString(), req.user.username, changes.join('; ')]);
+        logActivity({
+          actor: req.user, action: 'ecards_order_updated', entityType: 'training_session', entityId: session.session_id,
+          entityLabel: `${session.training_type_label} · ${session.client_name}`, details: changes.join('; '), req,
+        });
+      }
+      return res.json(await ecardsState(session.session_id));
+    } catch (e) {
+      discard();
+      return res.status(500).json({ error: e.message });
+    }
+  });
+});
+
+// The receipt, shown in the browser (it can be downloaded from there).
+router.get('/:id/ecards/receipt', async (req, res) => {
+  const session = await dbGet(`${SESSION_WITH_CLIENT_SQL} WHERE ts.session_id = ?`, [req.params.id]);
+  if (!session?.ecards_receipt_path) return res.status(404).json({ error: 'No eCards receipt on this session.' });
+  if (!fs.existsSync(session.ecards_receipt_path)) return res.status(404).json({ error: 'The receipt file is missing on the server.' });
+  const ext = path.extname(session.ecards_receipt_filename || session.ecards_receipt_path) || '.pdf';
+  const safe = (v) => String(v || '').replace(/[\\/:*?"<>|]+/g, '').trim();
+  res.attachment(`eCards Receipt - ${safe(session.client_name)} - ${session.session_date}${ext}`);
+  res.set('Content-Disposition', res.get('Content-Disposition').replace(/^attachment/, 'inline'));
+  return res.sendFile(path.resolve(session.ecards_receipt_path));
 });
 
 // Whose name is on one scanned page in the "Upload Attendee Documents" window (Keeley's request,
